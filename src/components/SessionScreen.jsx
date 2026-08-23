@@ -1,8 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { TRACKED_LIFTS } from '../data/workout';
 import { getSessionById } from '../data/sessions';
-import { get1RMs, set1RM, addLog, updateLastLog, getBlock, setBlock, getLastSession,
-         getDraft, saveDraft, clearDraft } from '../utils/storage';
+import { get1RMs, set1RM, addLog, updateLastLog, replaceLog, patchLog, findTodaysLog, getBlock, setBlock,
+         getLastSession, getDraft, saveDraft, clearDraft } from '../utils/storage';
 import { bestEstimated1RM } from '../utils/oneRM';
 import { blockPercent, blockWeight, trainingWeek } from '../utils/progression';
 import { localDateStr } from '../utils/dates';
@@ -22,6 +22,23 @@ const FIELDS = {
 
 const trackOf = (exercise) => exercise.track ?? DEFAULT_TRACK;
 const keyOf = (exercise) => exercise.id ?? exercise.name;
+
+/**
+ * Turn a saved log entry back into the in-progress shape, so a session you
+ * already finished today reopens showing the weights and reps you actually
+ * did. Logs store exercise names, so they are matched back by name.
+ */
+function logToExerciseSets(session, entry, isDeload) {
+  const byName = new Map((entry.exercises ?? []).map((e) => [e.name, e.sets ?? []]));
+  const out = {};
+  for (const ex of session.exercises) {
+    const sets = byName.get(ex.name) ?? [];
+    if (!sets.length) continue;
+    const setCount = isDeload ? Math.max(1, ex.sets - 1) : ex.sets;
+    out[keyOf(ex)] = { name: ex.name, sets, complete: sets.length >= setCount };
+  }
+  return out;
+}
 
 /**
  * iOS-style back gesture: a touch that starts at the left screen edge and
@@ -285,7 +302,17 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
   const [oneRMs, setOneRMs] = useState(() => get1RMs(user));
   // key → { name, sets, complete }. Partial entries are kept so a session can
   // be finished early with whatever was actually done.
-  const [draftSets] = useState(() => getDraft(user, sessionId)?.exerciseSets ?? {});
+  // Three sources, in order: an in-progress draft, then a session already
+  // finished today (reopened to review or correct), then a blank slate.
+  const [{ draftSets, editing }] = useState(() => {
+    const draft = getDraft(user, sessionId)?.exerciseSets;
+    if (draft && Object.keys(draft).length) return { draftSets: draft, editing: null };
+    const sess = getSessionById(sessionId);
+    if (!sess) return { draftSets: {}, editing: null };
+    const today = findTodaysLog(user, `${sess.day} — ${sess.name}`);
+    if (!today) return { draftSets: {}, editing: null };
+    return { draftSets: logToExerciseSets(sess, today.entry, isDeload), editing: today };
+  });
   const [exerciseSets, setExerciseSets] = useState(draftSets);
   const restored = Object.keys(draftSets).length > 0;
   const [showFatigue, setShowFatigue] = useState(false);
@@ -342,24 +369,32 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
       user,
       date: localDateStr(),
       session: `${session.day} — ${session.name}`,
-      fatigueRating: null,           // set by the rating screen, which is optional
+      // Correcting a session keeps the rating you already gave it.
+      fatigueRating: editing?.entry.fatigueRating ?? null,
       blockWeek,
       isDeload,
       exercises: session.exercises.map((e) => ({
         name: e.name,
-        estimatedOneRM: summary[e.name] ?? null,
+        estimatedOneRM: summary[e.name] ?? editing?.entry.exercises?.find((x) => x.name === e.name)?.estimatedOneRM ?? null,
         sets: (exerciseSets[keyOf(e)]?.sets ?? []).map((set, i) => ({ ...set, setNumber: i + 1 })),
       })),
     };
-    if (!addLog(user, entry)) {
+
+    // Reopening a session already logged today corrects that entry rather than
+    // writing a second one for the same workout — and the block counter must
+    // not advance twice for one session.
+    const written = editing ? replaceLog(user, editing.index, entry) : addLog(user, entry);
+    if (!written) {
       alert('Could not save your session — storage may be full. Please free up space and try again.');
       return;
     }
 
-    if (isDeload) {
-      setBlock(user, { week: 1, startDate: localDateStr(), lastDeloadDate: localDateStr() });
-    } else {
-      setBlock(user, { ...block, week: block.week + 1 });
+    if (!editing) {
+      if (isDeload) {
+        setBlock(user, { week: 1, startDate: localDateStr(), lastDeloadDate: localDateStr() });
+      } else {
+        setBlock(user, { ...block, week: block.week + 1 });
+      }
     }
     clearDraft(user);
 
@@ -388,7 +423,10 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
   useSwipeBack(handleBack);
 
   function handleFatigue(rating) {
-    updateLastLog(user, { fatigueRating: rating });
+    // Patch the entry as it stands. Writing back the copy captured at mount
+    // would undo the corrections startFinish has just saved.
+    if (editing) patchLog(user, editing.index, { fatigueRating: rating });
+    else updateLastLog(user, { fatigueRating: rating });
     onFinish();
   }
 
@@ -418,7 +456,7 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
             ))}
           </div>
         )}
-        <p className="fatigue-saved">Session saved ✓</p>
+        <p className="fatigue-saved">{editing ? 'Session updated ✓' : 'Session saved ✓'}</p>
         <h3>How did it feel?</h3>
         <div className="fatigue-scale">
           {[1, 2, 3, 4, 5].map((n) => (
@@ -462,8 +500,10 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
 
       {restored && loggedCount > 0 && (
         <p className="draft-restored">
-          Picked up where you left off — {loggedCount} of {session.exercises.length} exercises already logged.
-          <button className="link-btn" onClick={discardDraft}>Start over</button>
+          {editing
+            ? `Logged earlier today — showing what you did. Change anything and finish again to update it.`
+            : `Picked up where you left off — ${loggedCount} of ${session.exercises.length} exercises already logged.`}
+          {!editing && <button className="link-btn" onClick={discardDraft}>Start over</button>}
         </p>
       )}
 
@@ -475,12 +515,18 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
         >
           {loggedCount === 0
             ? 'Tick a set to begin'
-            : allDone
-              ? 'Finish session'
-              : `Finish — ${loggedCount} of ${session.exercises.length} logged`}
+            : editing
+              ? 'Update session'
+              : allDone
+                ? 'Finish session'
+                : `Finish — ${loggedCount} of ${session.exercises.length} logged`}
         </button>
         <span className="finish-hint">
-          {loggedCount === 0 ? 'Nothing logged yet' : 'Progress is saved as you go'}
+          {loggedCount === 0
+            ? 'Nothing logged yet'
+            : editing
+              ? 'Already saved — finishing again replaces it'
+              : 'Progress is saved as you go'}
         </span>
       </div>
     </div>

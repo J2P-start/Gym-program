@@ -85,6 +85,43 @@ export function updateLastLog(username, patch) {
   return set(keyLog(username), logs);
 }
 
+/**
+ * Today's entry for a session, if it has already been logged.
+ *
+ * Reopening a session you finished earlier today should show what you actually
+ * did rather than a blank slate, and finishing again should correct that entry
+ * instead of writing a second one for the same workout.
+ */
+export function findTodaysLog(username, sessionName) {
+  const logs = getLogs(username);
+  const today = localDateStr();
+  for (let i = logs.length - 1; i >= 0; i--) {
+    if (logs[i].session === sessionName && logs[i].date === today) return { index: i, entry: logs[i] };
+  }
+  return null;
+}
+
+/**
+ * Merge fields into one log entry, by index.
+ *
+ * Reads the entry as it stands rather than taking a caller-held copy — a stale
+ * copy from before an edit would silently undo that edit.
+ */
+export function patchLog(username, index, patch) {
+  const logs = getLogs(username);
+  if (index < 0 || index >= logs.length) return false;
+  logs[index] = { ...logs[index], ...patch };
+  return set(keyLog(username), logs);
+}
+
+/** Replace one log entry outright, by index. */
+export function replaceLog(username, index, entry) {
+  const logs = getLogs(username);
+  if (index < 0 || index >= logs.length) return false;
+  logs[index] = entry;
+  return set(keyLog(username), logs);
+}
+
 export function getLastSession(username, sessionName) {
   const logs = getLogs(username);
   const today = localDateStr();

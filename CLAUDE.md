@@ -112,6 +112,7 @@ Defined in `src/data/workout.js`. Each exercise has a `loadType`:
 ## Key Utilities
 
 - **Sessions are saved when you press Finish, not when you rate fatigue.** The rating patches the entry via `updateLastLog()`, so walking away from the rating screen no longer discards the session. Unrated entries carry `fatigueRating: null`, which the deload fatigue trigger ignores (`null >= 4` is false) and the history/detail views render as "Not rated".
+- **Reopening a session logged earlier today resumes it.** `findTodaysLog()` finds that entry, it is converted back to the in-progress shape, and finishing again calls `replaceLog()` on the same index rather than appending a second entry for one workout. The block counter does not advance on an update. The rating uses `patchLog()`, which reads the entry as it stands — writing back a copy captured at mount would undo edits made before finishing.
 - **Drafts autosave on every set.** `saveDraft()` writes the in-progress session to `bjj_draft_<user>`; `getDraft()` only restores it for the same session on the same day. The draft is seeded into parent state *and* handed down to each `ExerciseCard` as `restoredSets` — without the latter the cards mount empty and their own mount effect wipes the restore.
 - **`storage.getLastSession(username, sessionName)`** — finds the most recent log entry for a given session name, excluding today. Used to show previous weights for `note`-type exercises.
 - **`oneRM.workingWeight(rm, pct)`** — returns the working weight for a given 1RM and percentage (rounded to nearest 2.5 kg).

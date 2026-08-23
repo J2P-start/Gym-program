@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach } from 'vitest';
-import { getDraft, saveDraft, clearDraft, addLog, updateLastLog, getLogs } from './storage';
+import { getDraft, saveDraft, clearDraft, addLog, updateLastLog, getLogs,
+         findTodaysLog, replaceLog, patchLog } from './storage';
 import { localDateStr } from './dates';
 
 beforeEach(() => localStorage.clear());
@@ -77,5 +78,55 @@ describe('updateLastLog', () => {
 
   it('is a no-op when there is nothing to patch', () => {
     expect(updateLastLog('joe', { fatigueRating: 3 })).toBe(false);
+  });
+});
+
+describe('resuming a session already logged today', () => {
+  const entry = (session, date, weight) => ({
+    user: 'joe', date, session, fatigueRating: 3, blockWeek: 1, isDeload: false,
+    exercises: [{ name: 'Back squat', estimatedOneRM: null, sets: [{ setNumber: 1, actualWeight: weight, reps: 5 }] }],
+  });
+
+  it('finds an entry logged today for the same session', () => {
+    addLog('joe', entry('Monday — Push', localDateStr(), 80));
+    const found = findTodaysLog('joe', 'Monday — Push');
+    expect(found.index).toBe(0);
+    expect(found.entry.exercises[0].sets[0].actualWeight).toBe(80);
+  });
+
+  it('ignores the same session logged on a previous day', () => {
+    const yesterday = localDateStr(new Date(Date.now() - 86400000));
+    addLog('joe', entry('Monday — Push', yesterday, 80));
+    expect(findTodaysLog('joe', 'Monday — Push')).toBeNull();
+  });
+
+  it('ignores a different session logged today', () => {
+    addLog('joe', entry('Friday — Pull', localDateStr(), 80));
+    expect(findTodaysLog('joe', 'Monday — Push')).toBeNull();
+  });
+
+  it('replaces rather than appends, so one workout is one entry', () => {
+    addLog('joe', entry('Monday — Push', localDateStr(), 80));
+    const { index, entry: original } = findTodaysLog('joe', 'Monday — Push');
+    replaceLog('joe', index, { ...original, exercises: [{ name: 'Back squat', estimatedOneRM: null, sets: [{ setNumber: 1, actualWeight: 90, reps: 5 }] }] });
+    const logs = getLogs('joe');
+    expect(logs).toHaveLength(1);
+    expect(logs[0].exercises[0].sets[0].actualWeight).toBe(90);
+  });
+
+  it('patchLog reads the entry as it stands, so a rating cannot undo an edit', () => {
+    // The rating screen used to write back the copy captured when the session
+    // opened, silently reverting corrections made before finishing.
+    addLog('joe', entry('Monday — Push', localDateStr(), 80));
+    const stale = findTodaysLog('joe', 'Monday — Push').entry;   // captured at "mount"
+    replaceLog('joe', 0, { ...stale, exercises: [{ name: 'Back squat', estimatedOneRM: null, sets: [{ setNumber: 1, actualWeight: 90, reps: 5 }] }] });
+    patchLog('joe', 0, { fatigueRating: 5 });
+    const saved = getLogs('joe')[0];
+    expect(saved.exercises[0].sets[0].actualWeight).toBe(90);   // edit survives
+    expect(saved.fatigueRating).toBe(5);
+  });
+
+  it('patchLog is a no-op for an index that does not exist', () => {
+    expect(patchLog('joe', 3, { fatigueRating: 2 })).toBe(false);
   });
 });
