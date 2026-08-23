@@ -90,7 +90,9 @@ export default function SessionDetail({ log, onBack }) {
 
       <div className="detail-meta">
         <span>
-          Fatigue {FATIGUE_FACES[log.fatigueRating - 1]} {log.fatigueRating}/5
+          {log.fatigueRating
+            ? `Fatigue ${FATIGUE_FACES[log.fatigueRating - 1]} ${log.fatigueRating}/5`
+            : 'Not rated'}
         </span>
         <span>Block week {log.blockWeek}</span>
         {log.isDeload && <span className="deload-badge">Deload</span>}

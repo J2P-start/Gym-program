@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { TRACKED_LIFTS } from '../data/workout';
 import { getSessionById } from '../data/sessions';
-import { get1RMs, set1RM, addLog, getBlock, setBlock, getLastSession } from '../utils/storage';
+import { get1RMs, set1RM, addLog, updateLastLog, getBlock, setBlock, getLastSession,
+         getDraft, saveDraft, clearDraft } from '../utils/storage';
 import { bestEstimated1RM } from '../utils/oneRM';
 import { blockPercent, blockWeight, trainingWeek } from '../utils/progression';
 import { localDateStr } from '../utils/dates';
@@ -89,21 +90,24 @@ function calcWeight(exercise, oneRMs, isDeload, week) {
   return blockWeight(rm, exercise.percentRange, week, isDeload);
 }
 
-function SetRow({ setNum, exercise, oneRMs, isDeload, week, prevSet, onChange }) {
+function SetRow({ setNum, exercise, oneRMs, isDeload, week, prevSet, restored, onChange }) {
   const track = trackOf(exercise);
   const suggested = calcWeight(exercise, oneRMs, isDeload, week);
   const [values, setValues] = useState(() => ({
-    // Prescribed percentage wins, then what you actually lifted last time, then
-    // the prescribed starting load for exercises that name one.
-    weight: suggested ?? prevSet?.actualWeight ?? exercise.defaults?.weight ?? '',
-    reps: exercise.reps ?? '',
-    distance: exercise.defaults?.distance ?? '',
-    time: '',
+    // A restored draft wins over everything: it is what you actually logged.
+    // Otherwise prescribed percentage, then what you lifted last time, then the
+    // prescribed starting load for exercises that name one.
+    weight: restored?.actualWeight ?? suggested ?? prevSet?.actualWeight ?? exercise.defaults?.weight ?? '',
+    reps: restored?.reps ?? exercise.reps ?? '',
+    distance: restored?.distanceM ?? exercise.defaults?.distance ?? '',
+    time: restored?.timeSec ? formatTime(restored.timeSec) : '',
   }));
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState(!!restored);
 
   useEffect(() => {
-    if (suggested !== null) setValues((v) => ({ ...v, weight: suggested }));
+    // Never overwrite a set that has already been logged and restored.
+    if (suggested !== null && !restored) setValues((v) => ({ ...v, weight: suggested }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- restored is fixed for the life of the row
   }, [suggested]);
 
   function update(field, value) {
@@ -154,11 +158,13 @@ function SetRow({ setNum, exercise, oneRMs, isDeload, week, prevSet, onChange })
   );
 }
 
-function ExerciseCard({ exercise, oneRMs, isDeload, week, prevSets, onSetsChange }) {
+function ExerciseCard({ exercise, oneRMs, isDeload, week, prevSets, restoredSets, onSetsChange }) {
   const setCount = isDeload ? Math.max(1, exercise.sets - 1) : exercise.sets;
   const track = trackOf(exercise);
-  const [completedSets, setCompletedSets] = useState({});
-  const [collapsed, setCollapsed] = useState(false);
+  const [completedSets, setCompletedSets] = useState(
+    () => Object.fromEntries((restoredSets ?? []).map((set, i) => [i + 1, set])),
+  );
+  const [collapsed, setCollapsed] = useState(() => (restoredSets ?? []).length === setCount);
   const isComplete = Object.keys(completedSets).length === setCount;
 
   function handleSetChange(setNum, data) {
@@ -264,6 +270,7 @@ function ExerciseCard({ exercise, oneRMs, isDeload, week, prevSets, onSetsChange
                 isDeload={isDeload}
                 week={week}
                 prevSet={prevSets?.[i] ?? null}
+                restored={restoredSets?.[i] ?? null}
                 onChange={handleSetChange}
               />
             ))}
@@ -278,7 +285,9 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
   const [oneRMs, setOneRMs] = useState(() => get1RMs(user));
   // key → { name, sets, complete }. Partial entries are kept so a session can
   // be finished early with whatever was actually done.
-  const [exerciseSets, setExerciseSets] = useState({});
+  const [draftSets] = useState(() => getDraft(user, sessionId)?.exerciseSets ?? {});
+  const [exerciseSets, setExerciseSets] = useState(draftSets);
+  const restored = Object.keys(draftSets).length > 0;
   const [showFatigue, setShowFatigue] = useState(false);
   const [estimatedSummary, setEstimatedSummary] = useState({});
   const blockWeek = useMemo(() => trainingWeek(user), [user]);
@@ -296,13 +305,25 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
       const next = { ...prev };
       if (sets.length) next[key] = { name, sets, complete };
       else delete next[key];
+      // Written on every tick, so a reload, a phone call, or backing out of the
+      // screen can no longer cost you the session.
+      if (Object.keys(next).length) saveDraft(user, sessionId, next);
+      else clearDraft(user);
       return next;
     });
   }
 
-  // 1RM updates happen here, not as sets complete, so un-ticking a set to fix
-  // a typo can never leave a wrong estimate behind. Only fully completed
-  // exercises count toward an estimate.
+  /**
+   * Write the session to the log.
+   *
+   * This is the moment the work is saved — the fatigue rating that follows only
+   * patches it. Previously nothing was written until a rating was tapped, so
+   * walking away from the fatigue screen discarded the whole session.
+   *
+   * 1RM updates happen here rather than as sets complete, so un-ticking a set
+   * to fix a typo can never leave a wrong estimate behind. Only fully completed
+   * exercises count toward an estimate.
+   */
   function startFinish() {
     const summary = {};
     const updated = { ...oneRMs };
@@ -315,6 +336,33 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
         summary[name] = est;
       }
     }
+
+    const block = getBlock(user);
+    const entry = {
+      user,
+      date: localDateStr(),
+      session: `${session.day} — ${session.name}`,
+      fatigueRating: null,           // set by the rating screen, which is optional
+      blockWeek,
+      isDeload,
+      exercises: session.exercises.map((e) => ({
+        name: e.name,
+        estimatedOneRM: summary[e.name] ?? null,
+        sets: (exerciseSets[keyOf(e)]?.sets ?? []).map((set, i) => ({ ...set, setNumber: i + 1 })),
+      })),
+    };
+    if (!addLog(user, entry)) {
+      alert('Could not save your session — storage may be full. Please free up space and try again.');
+      return;
+    }
+
+    if (isDeload) {
+      setBlock(user, { week: 1, startDate: localDateStr(), lastDeloadDate: localDateStr() });
+    } else {
+      setBlock(user, { ...block, week: block.week + 1 });
+    }
+    clearDraft(user);
+
     setOneRMs(updated);
     setEstimatedSummary(summary);
     setShowFatigue(true);
@@ -326,40 +374,22 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
   const loggedCount = Object.keys(exerciseSets).length;
 
   function handleBack() {
-    if (loggedCount > 0 && !window.confirm('Go back? Your progress for this session will be lost.')) return;
+    // Progress is already saved as a draft, so backing out is no longer
+    // destructive — it just leaves the session to be picked up again.
+    onBack();
+  }
+
+  function discardDraft() {
+    if (!window.confirm('Discard this session? The sets you have logged will be deleted.')) return;
+    clearDraft(user);
     onBack();
   }
 
   useSwipeBack(handleBack);
 
   function handleFatigue(rating) {
-    const block = getBlock(user);
-    const entry = {
-      user,
-      date: localDateStr(),
-      session: `${session.day} — ${session.name}`,
-      fatigueRating: rating,
-      blockWeek,
-      isDeload,
-      exercises: session.exercises.map((e) => ({
-        name: e.name,
-        estimatedOneRM: estimatedSummary[e.name] ?? null,
-        sets: (exerciseSets[keyOf(e)]?.sets ?? []).map((s, i) => ({ setNumber: i + 1, ...s })),
-      })),
-    };
-    const saved = addLog(user, entry);
-    if (!saved) {
-      alert('Could not save your session — storage may be full. Please free up space and try again.');
-      return;
-    }
-
-    if (isDeload) {
-      setBlock(user, { week: 1, startDate: localDateStr(), lastDeloadDate: localDateStr() });
-    } else {
-      setBlock(user, { ...block, week: block.week + 1 });
-    }
-
-    onFinish(entry);
+    updateLastLog(user, { fatigueRating: rating });
+    onFinish();
   }
 
   if (!session) {
@@ -388,6 +418,7 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
             ))}
           </div>
         )}
+        <p className="fatigue-saved">Session saved ✓</p>
         <h3>How did it feel?</h3>
         <div className="fatigue-scale">
           {[1, 2, 3, 4, 5].map((n) => (
@@ -397,6 +428,7 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
             </button>
           ))}
         </div>
+        <button className="btn-secondary fatigue-skip" onClick={() => onFinish()}>Skip</button>
       </div>
     );
   }
@@ -422,21 +454,35 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
             isDeload={isDeload}
             week={blockWeek}
             prevSets={prevExercises[ex.name] ?? null}
+            restoredSets={draftSets[keyOf(ex)]?.sets ?? null}
             onSetsChange={handleSetsChange}
           />
         ))}
       </div>
 
-      {allDone && (
-        <button className="btn-primary finish-btn" onClick={startFinish}>
-          Finish session
-        </button>
+      {restored && loggedCount > 0 && (
+        <p className="draft-restored">
+          Picked up where you left off — {loggedCount} of {session.exercises.length} exercises already logged.
+          <button className="link-btn" onClick={discardDraft}>Start over</button>
+        </p>
       )}
-      {!allDone && loggedCount > 0 && (
-        <button className="btn-secondary finish-early-btn" onClick={startFinish}>
-          Finish early — log {loggedCount} of {session.exercises.length} exercises
+
+      <div className="finish-bar">
+        <button
+          className={`btn-primary finish-btn ${allDone ? '' : 'partial'}`}
+          onClick={startFinish}
+          disabled={loggedCount === 0}
+        >
+          {loggedCount === 0
+            ? 'Tick a set to begin'
+            : allDone
+              ? 'Finish session'
+              : `Finish — ${loggedCount} of ${session.exercises.length} logged`}
         </button>
-      )}
+        <span className="finish-hint">
+          {loggedCount === 0 ? 'Nothing logged yet' : 'Progress is saved as you go'}
+        </span>
+      </div>
     </div>
   );
 }

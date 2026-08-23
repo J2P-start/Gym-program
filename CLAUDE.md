@@ -62,6 +62,7 @@ All keys are namespaced by username:
 | `bjj_log_<user>` | `SessionLog[]` — full workout history |
 | `bjj_block_<user>` | `{ week, startDate, lastDeloadDate }` — block progression |
 | `bjj_hyrox_<user>` | `{ raceDate, weekOverride }` — Hyrox plan config; plan week 1 is derived from `raceDate` |
+| `bjj_draft_<user>` | `{ sessionId, date, exerciseSets }` — in-progress session, saved on every set |
 
 **SessionLog entry shape:**
 ```js
@@ -110,6 +111,8 @@ Defined in `src/data/workout.js`. Each exercise has a `loadType`:
 
 ## Key Utilities
 
+- **Sessions are saved when you press Finish, not when you rate fatigue.** The rating patches the entry via `updateLastLog()`, so walking away from the rating screen no longer discards the session. Unrated entries carry `fatigueRating: null`, which the deload fatigue trigger ignores (`null >= 4` is false) and the history/detail views render as "Not rated".
+- **Drafts autosave on every set.** `saveDraft()` writes the in-progress session to `bjj_draft_<user>`; `getDraft()` only restores it for the same session on the same day. The draft is seeded into parent state *and* handed down to each `ExerciseCard` as `restoredSets` — without the latter the cards mount empty and their own mount effect wipes the restore.
 - **`storage.getLastSession(username, sessionName)`** — finds the most recent log entry for a given session name, excluding today. Used to show previous weights for `note`-type exercises.
 - **`oneRM.workingWeight(rm, pct)`** — returns the working weight for a given 1RM and percentage (rounded to nearest 2.5 kg).
 - **`oneRM.bestEstimated1RM(sets)`** — returns the highest Epley-estimated 1RM across all sets (only sets with ≤ 10 reps).

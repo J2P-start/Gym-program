@@ -6,6 +6,7 @@ const key1RM = (u) => `bjj_1rm_${u}`;
 const keyLog = (u) => `bjj_log_${u}`;
 const keyBlock = (u) => `bjj_block_${u}`;
 const keyHyrox = (u) => `bjj_hyrox_${u}`;
+const keyDraft = (u) => `bjj_draft_${u}`;
 
 function get(key, fallback) {
   try {
@@ -54,6 +55,36 @@ export function addLog(username, entry) {
   return set(keyLog(username), logs);
 }
 
+/**
+ * In-progress session, saved on every set so nothing depends on remembering to
+ * press Finish. A session used to exist only in React state until the whole
+ * tick → Finish → rate ritual completed, so a reload, a phone call, or backing
+ * out silently threw away the work.
+ *
+ * Scoped to one session on one day: a draft from yesterday, or from a different
+ * session, is stale and ignored rather than restored into the wrong workout.
+ */
+export function getDraft(username, sessionId) {
+  const draft = get(keyDraft(username), null);
+  if (!draft || draft.sessionId !== sessionId || draft.date !== localDateStr()) return null;
+  return draft;
+}
+export function saveDraft(username, sessionId, exerciseSets) {
+  return set(keyDraft(username), { sessionId, date: localDateStr(), exerciseSets });
+}
+export function clearDraft(username) {
+  try { localStorage.removeItem(keyDraft(username)); } catch { /* nothing to clear */ }
+}
+
+/** Patch the most recent log entry — used to attach a fatigue rating after the
+ *  session itself has already been saved. */
+export function updateLastLog(username, patch) {
+  const logs = getLogs(username);
+  if (logs.length === 0) return false;
+  logs[logs.length - 1] = { ...logs[logs.length - 1], ...patch };
+  return set(keyLog(username), logs);
+}
+
 export function getLastSession(username, sessionName) {
   const logs = getLogs(username);
   const today = localDateStr();
@@ -95,6 +126,7 @@ export function renameUser(oldName, newName) {
   localStorage.removeItem(keyLog(oldName));
   localStorage.removeItem(keyBlock(oldName));
   localStorage.removeItem(keyHyrox(oldName));
+  clearDraft(oldName);
   const users = getUsers().map((u) => (u === oldName ? newName : u));
   setUsers(users);
 }

@@ -273,7 +273,7 @@ export default function Progress({ user }) {
               <span className="history-date">{log.date}</span>
             </div>
             <div className="history-meta">
-              <span>Fatigue: {['😴', '🙂', '💪', '😤', '🥵'][log.fatigueRating - 1]} {log.fatigueRating}/5</span>
+              <span>{log.fatigueRating ? `Fatigue: ${['😴', '🙂', '💪', '😤', '🥵'][log.fatigueRating - 1]} ${log.fatigueRating}/5` : 'Not rated'}</span>
               {log.isDeload && <span className="deload-badge">Deload</span>}
               <span>Block week {log.blockWeek}</span>
               <span className="history-chevron">›</span>
