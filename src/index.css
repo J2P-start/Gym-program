@@ -668,7 +668,6 @@ html, body, #root {
 .week-phase-tag.phase-peak  { color: var(--warn); }
 .week-phase-tag.phase-taper { color: var(--lavender); }
 
-.day-chip:disabled { opacity: 0.55; cursor: default; }
 .type-run .day-abbr      { color: #9ec8f0; }
 .type-hyrox .day-abbr    { color: var(--warn); }
 .type-sim .day-abbr      { color: var(--lavender); }
@@ -691,6 +690,59 @@ html, body, #root {
 }
 .attached-session h3 { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
 .attached-session .btn-secondary { margin-top: 12px; }
+
+/* Looking ahead: a future week's card is a dark panel rather than the pale
+   "today" surface, so a preview never reads as the session you're about to do. */
+.today-card.preview { background: var(--bg2); color: var(--text); }
+.today-card.preview .session-day-label,
+.today-card.preview .session-duration,
+.today-card.preview .session-note,
+.today-card.preview p { color: var(--text2); }
+.preview-date { text-transform: none; letter-spacing: 0; }
+.preview-note {
+  font-size: 13px;
+  color: var(--text2);
+  opacity: 0.8;
+  margin-bottom: 0;
+}
+
+/* Works on both the pale accent card and the dark preview panel: colours come
+   from `currentColor`, and the rules are a neutral grey that reads on either. */
+.session-plan {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(127, 127, 127, 0.28);
+}
+.plan-toggle {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+}
+.plan-list {
+  list-style: none;
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.plan-list li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 10px;
+  align-items: baseline;
+  font-size: 14px;
+}
+.plan-name { font-weight: 600; }
+.plan-scheme { font-size: 13px; opacity: 0.65; white-space: nowrap; }
+.plan-load { grid-column: 1 / -1; font-size: 12px; opacity: 0.6; }
 
 /* Station race spec + pacing guidance on exercise cards */
 .race-spec {

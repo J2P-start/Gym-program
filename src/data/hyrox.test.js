@@ -94,6 +94,21 @@ describe('exercise shape', () => {
     }
   });
 
+  // The Home screen previews an upcoming week by listing each exercise as
+  // "name — sets × repLabel". A session missing either half reads as a blank
+  // row in that list, so the preview is only as good as this holding.
+  it('gives every exercise the name and rep scheme a week preview shows', () => {
+    for (const session of everySession) {
+      for (const ex of session.exercises) {
+        expect(ex.name, `${session.id} exercise name`).toBeTruthy();
+        expect(ex.sets, `${session.id} — ${ex.name} sets`).toBeGreaterThan(0);
+        const rep = ex.repLabel ?? ex.reps;
+        expect(rep, `${session.id} — ${ex.name} rep scheme`).not.toBeNull();
+        expect(rep, `${session.id} — ${ex.name} rep scheme`).toBeDefined();
+      }
+    }
+  });
+
   it('only uses known tracked fields', () => {
     for (const session of everySession) {
       for (const ex of session.exercises) {
