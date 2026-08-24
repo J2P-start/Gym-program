@@ -79,6 +79,56 @@ export function currentPlanWeek(config = DEFAULT_HYROX, today = new Date()) {
   return clampWeek(Math.floor(daysBetween(start, today) / 7) + 1);
 }
 
+const BASE_PHASE = PHASES.find((p) => p.key === 'base');
+const BASE_LENGTH = BASE_PHASE.lastWeek - BASE_PHASE.firstWeek + 1;
+
+/**
+ * Where the athlete actually is — which is not always inside the plan.
+ *
+ * A 17-week plan for a race five months out does not start today, and clamping
+ * the derived week to 1 used to paper over that: someone who began training in
+ * August for a January race saw "Week 1 of 17" in August, still "Week 1 of 17"
+ * three weeks later, and would then have seen it jump when the plan finally
+ * caught up. The number stood still while the training did not.
+ *
+ * So the weeks before plan week 1 are a run-in rather than a lie. They cycle the
+ * Base templates — which is what those weeks should contain anyway, since the
+ * plan opens with six of them — and they are numbered by `runInWeek`, normally
+ * the block week, so the count goes up as weeks are actually trained.
+ *
+ * `templateWeek` is the week whose schedule to run; `week` stays the plan week
+ * so everything already keyed to the 1–17 scale keeps working.
+ */
+export function planPosition(config = DEFAULT_HYROX, { today = new Date(), runInWeek = 1 } = {}) {
+  const start = planStartFor(config);
+  const inPlan = (week) => ({
+    week,
+    templateWeek: week,
+    isRunIn: false,
+    runInWeek: null,
+    weeksToStart: 0,
+    planStart: start,
+  });
+
+  // An explicit override means the user has told us where they are; the
+  // calendar, and therefore the run-in, does not get a vote.
+  if (config?.weekOverride) return inPlan(clampWeek(config.weekOverride));
+  if (!start) return inPlan(1);
+
+  const raw = Math.floor(daysBetween(start, today) / 7) + 1;
+  if (raw >= 1) return inPlan(clampWeek(raw));
+
+  const n = Math.max(1, Math.round(Number(runInWeek)) || 1);
+  return {
+    week: 1,
+    templateWeek: ((n - 1) % BASE_LENGTH) + BASE_PHASE.firstWeek,
+    isRunIn: true,
+    runInWeek: n,
+    weeksToStart: 1 - raw,   // 1 = plan week 1 is next week
+    planStart: start,
+  };
+}
+
 export function clampWeek(week) {
   const n = Number(week);
   if (isNaN(n)) return 1;

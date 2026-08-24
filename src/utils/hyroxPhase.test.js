@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { currentPlanWeek, phaseForWeek, weekWithinPhase, daysUntilRace, clampWeek, planStartFor, dateForPlanDay } from './hyroxPhase';
+import { currentPlanWeek, phaseForWeek, weekWithinPhase, daysUntilRace, clampWeek, planStartFor, dateForPlanDay, planPosition } from './hyroxPhase';
 import { DEFAULT_HYROX, TOTAL_WEEKS, PHASES } from '../data/hyrox';
 
 const config = DEFAULT_HYROX;
@@ -201,5 +201,74 @@ describe('dateForPlanDay', () => {
     expect(iso(dateForPlanDay(cfg, 1, 6))).toBe('2026-08-16');   // week 1 Sunday
     expect(iso(dateForPlanDay(cfg, 2, 0))).toBe('2026-08-17');   // week 2 Monday
     expect(iso(dateForPlanDay(cfg, 17, 6))).toBe('2026-12-06');  // race day
+  });
+});
+
+describe('planPosition — the run-in before plan week 1', () => {
+  // The case this exists for: training started in August for a January race, so
+  // plan week 1 is Mon 28 Sep 2026 and late August is five weeks short of it.
+  const jan = { raceDate: '2027-01-24' };
+
+  it('reports a run-in rather than standing still on week 1', () => {
+    const pos = planPosition(jan, { today: on('2026-08-24'), runInWeek: 4 });
+    expect(pos.isRunIn).toBe(true);
+    expect(pos.runInWeek).toBe(4);
+    expect(pos.weeksToStart).toBe(5);
+  });
+
+  it('advances the run-in week as weeks are trained, where the plan week could not', () => {
+    // The bug: three weeks of training, three identical readings of "week 1".
+    const weeks = [1, 2, 3, 4].map((n) =>
+      planPosition(jan, { today: on('2026-08-24'), runInWeek: n }).runInWeek);
+    expect(weeks).toEqual([1, 2, 3, 4]);
+    expect(currentPlanWeek(jan, on('2026-08-24'))).toBe(1);   // what it used to show
+  });
+
+  it('counts down to the plan start as the calendar advances', () => {
+    const at = (iso) => planPosition(jan, { today: on(iso), runInWeek: 1 });
+    expect(at('2026-08-31').weeksToStart).toBe(4);
+    expect(at('2026-09-07').weeksToStart).toBe(3);
+    expect(at('2026-09-21').weeksToStart).toBe(1);
+  });
+
+  it('hands over to plan week 1 on the day the plan starts', () => {
+    const pos = planPosition(jan, { today: on('2026-09-28'), runInWeek: 9 });
+    expect(pos.isRunIn).toBe(false);
+    expect(pos.week).toBe(1);
+    expect(pos.templateWeek).toBe(1);
+  });
+
+  it('runs Base templates through the run-in, cycling rather than running out', () => {
+    const templateFor = (n) => planPosition(jan, { today: on('2026-08-24'), runInWeek: n }).templateWeek;
+    expect([1, 2, 3, 4, 5, 6].map(templateFor)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(templateFor(7)).toBe(1);
+    expect(templateFor(13)).toBe(1);
+    for (let n = 1; n <= 40; n++) {
+      expect(phaseForWeek(templateFor(n)).key).toBe('base');
+    }
+  });
+
+  it('is never a run-in once the plan has started', () => {
+    const pos = planPosition({ raceDate: '2026-12-06' }, { today: on('2026-08-24'), runInWeek: 4 });
+    expect(pos.isRunIn).toBe(false);
+    expect(pos.week).toBe(3);
+  });
+
+  it('lets a manual override win over the run-in', () => {
+    const pos = planPosition({ ...jan, weekOverride: 8 }, { today: on('2026-08-24'), runInWeek: 4 });
+    expect(pos.isRunIn).toBe(false);
+    expect(pos.week).toBe(8);
+  });
+
+  it('falls back to week 1 with no race date, rather than a run-in of unknown length', () => {
+    const pos = planPosition({ raceDate: '' }, { today: on('2026-08-24'), runInWeek: 4 });
+    expect(pos.isRunIn).toBe(false);
+    expect(pos.week).toBe(1);
+  });
+
+  it('treats a missing or nonsense run-in week as week 1', () => {
+    for (const bad of [undefined, null, 0, -3, NaN, 'x']) {
+      expect(planPosition(jan, { today: on('2026-08-24'), runInWeek: bad }).runInWeek).toBe(1);
+    }
   });
 });

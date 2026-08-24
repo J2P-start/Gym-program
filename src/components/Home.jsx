@@ -5,13 +5,20 @@ import { getHyrox } from '../utils/storage';
 import { checkDeload } from '../utils/deload';
 import { trainingWeek } from '../utils/progression';
 import { localDateStr } from '../utils/dates';
-import { currentPlanWeek, phaseForWeek, weekWithinPhase, daysUntilRace, dateForPlanDay } from '../utils/hyroxPhase';
+import { planPosition, phaseForWeek, weekWithinPhase, daysUntilRace } from '../utils/hyroxPhase';
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const WEEKS_TO_SHOW = 4;
 
 const shortDate = (date) =>
   date ? date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : null;
+
+/** Monday of the calendar week containing `date`, at local midnight. */
+function mondayOf(date) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return d;
+}
 
 /**
  * The load a preview can honestly promise.
@@ -73,45 +80,70 @@ export default function Home({ user, onStartSession, onDismissDeload, deloadDism
   const deload = useMemo(() => checkDeload(user), [user, lastFinished]);
   const hyrox = useMemo(() => getHyrox(user), [user, lastFinished]);
 
-  const week = currentPlanWeek(hyrox);
-  const phase = phaseForWeek(week);
+  // Not necessarily inside the plan: a race far enough out leaves a run-in of
+  // Base weeks before plan week 1, numbered by the block week so the count goes
+  // up as weeks are trained.
+  const pos = useMemo(() => planPosition(hyrox, { runInWeek: blockWeek }), [hyrox, blockWeek]);
+  const phase = phaseForWeek(pos.templateWeek);
   const daysToRace = daysUntilRace(hyrox);
 
   // Day index is Monday-based (0=Mon…6=Sun) to match the weekly template.
   const todayIndex = (new Date().getDay() + 6) % 7;
 
-  // Held as an offset from the current plan week rather than an absolute week
-  // number, so a selection stays where the user put it relative to "now" when
-  // the calendar rolls over or the race date changes underneath it.
+  // Held as an offset from this week rather than an absolute week number, so a
+  // selection stays where the user put it relative to "now" when the calendar
+  // rolls over or the race date changes underneath it.
   const [selectedDayIndex, setSelectedDayIndex] = useState(todayIndex);
   const [weekOffset, setWeekOffset] = useState(0);
   const [planOpen, setPlanOpen] = useState(false);
 
-  // The 4-week scroll shows genuinely different weeks, since each upcoming week
-  // resolves its own template (and may sit in a different phase). It stops at
-  // the end of the plan rather than repeating week 17 to fill the carousel.
-  const weekCount = Math.max(1, Math.min(WEEKS_TO_SHOW, TOTAL_WEEKS - week + 1));
-  const weeks = useMemo(() => Array.from({ length: weekCount }, (_, i) => {
-    const w = week + i;
-    return {
-      weekNumber: w,
-      offset: i,
-      phase: phaseForWeek(w),
-      label: i === 0 ? 'This week' : i === 1 ? 'Next week' : `+${i} weeks`,
-      days: getWeekTemplate(w),
-      isCurrent: i === 0,
-      dates: Array.from({ length: 7 }, (_, di) => dateForPlanDay(hyrox, w, di)),
-    };
-  }), [week, weekCount, hyrox]);
+  /*
+   * The carousel is built from calendar weeks, not plan weeks, so each slot can
+   * say what it actually is: a run-in week now, plan week 1 once the plan
+   * starts, and the dates are the real dates either way.
+   */
+  const weeks = useMemo(() => {
+    const monday = mondayOf(new Date());
+    const out = [];
+    for (let i = 0; i < WEEKS_TO_SHOW; i++) {
+      // During a run-in, slots past `weeksToStart` have crossed into the plan.
+      const planWeek = pos.isRunIn ? i - pos.weeksToStart + 1 : pos.week + i;
+      const stillRunIn = pos.isRunIn && i < pos.weeksToStart;
+      if (!stillRunIn && planWeek > TOTAL_WEEKS) break;
 
-  // Clamped rather than trusted: the plan can shorten under a stored offset when
-  // the race date moves closer.
-  const activeOffset = Math.min(weekOffset, weekCount - 1);
+      const runInWeek = stillRunIn ? pos.runInWeek + i : null;
+      const templateWeek = stillRunIn
+        ? ((runInWeek - 1) % 6) + 1   // cycle the six Base weeks
+        : planWeek;
+
+      out.push({
+        offset: i,
+        isRunIn: stillRunIn,
+        runInWeek,
+        planWeek: stillRunIn ? null : planWeek,
+        templateWeek,
+        phase: phaseForWeek(templateWeek),
+        label: i === 0 ? 'This week' : i === 1 ? 'Next week' : `+${i} weeks`,
+        tag: stillRunIn ? `Run-in wk ${runInWeek}` : `Wk ${planWeek}`,
+        days: getWeekTemplate(templateWeek),
+        isCurrent: i === 0,
+        dates: Array.from({ length: 7 }, (_, di) => {
+          const d = new Date(monday);
+          d.setDate(monday.getDate() + i * 7 + di);
+          return d;
+        }),
+      });
+    }
+    return out;
+  }, [pos]);
+
+  // Clamped rather than trusted: the carousel can shorten when the race date
+  // moves closer, stranding a stored offset past the end.
+  const activeOffset = Math.min(weekOffset, weeks.length - 1);
   const isPreview = activeOffset > 0;
-  const selectedWeek = week + activeOffset;
-  const template = useMemo(() => getWeekTemplate(selectedWeek), [selectedWeek]);
-  const selected = template[selectedDayIndex];
-  const selectedDate = dateForPlanDay(hyrox, selectedWeek, selectedDayIndex);
+  const activeWeek = weeks[activeOffset];
+  const selected = activeWeek.days[selectedDayIndex];
+  const selectedDate = activeWeek.dates[selectedDayIndex];
   const selectedSession = selected?.sessionId ? getSessionById(selected.sessionId) : null;
   const attachedSession = selected?.attachedId ? getSessionById(selected.attachedId) : null;
 
@@ -138,9 +170,19 @@ export default function Home({ user, onStartSession, onDismissDeload, deloadDism
       </div>
 
       <div className="plan-meta">
-        <span className="plan-week">Week {week} of {TOTAL_WEEKS}</span>
-        <span className="plan-sep">·</span>
-        <span>Week {weekWithinPhase(week)} of {phase.name}</span>
+        {pos.isRunIn ? (
+          <>
+            <span className="plan-week">Run-in week {pos.runInWeek}</span>
+            <span className="plan-sep">·</span>
+            <span>Plan week 1 starts {shortDate(pos.planStart)}</span>
+          </>
+        ) : (
+          <>
+            <span className="plan-week">Week {pos.week} of {TOTAL_WEEKS}</span>
+            <span className="plan-sep">·</span>
+            <span>Week {weekWithinPhase(pos.week)} of {phase.name}</span>
+          </>
+        )}
         {daysToRace !== null && daysToRace >= 0 && (
           <>
             <span className="plan-sep">·</span>
@@ -152,6 +194,15 @@ export default function Home({ user, onStartSession, onDismissDeload, deloadDism
         <span className="plan-sep">·</span>
         <span className="block-badge-inline">Block wk {blockWeek}</span>
       </div>
+
+      {pos.isRunIn && (
+        <p className="runin-note">
+          Your race is far enough out that the 17-week plan starts on{' '}
+          {shortDate(pos.planStart)} — {pos.weeksToStart} {pos.weeksToStart === 1 ? 'week' : 'weeks'} from now.
+          Until then these are Base weeks, and they count: block week {blockWeek} is what
+          sets your lifting percentages.
+        </p>
+      )}
 
       <p className="phase-focus">{phase.focus}</p>
       <p className="phase-bjj">BJJ this phase: {phase.bjj}</p>
@@ -170,11 +221,11 @@ export default function Home({ user, onStartSession, onDismissDeload, deloadDism
 
       {/* Scrollable week view */}
       <div className="multi-week-scroll">
-        {weeks.map(({ label, days, weekNumber, offset, phase: wPhase, isCurrent, dates }) => (
-          <div key={weekNumber} className="week-block">
+        {weeks.map(({ label, days, tag, offset, phase: wPhase, isCurrent, dates }) => (
+          <div key={offset} className="week-block">
             <div className="week-label">
               {label}
-              <span className={`week-phase-tag phase-${wPhase.key}`}>Wk {weekNumber} · {wPhase.name}</span>
+              <span className={`week-phase-tag phase-${wPhase.key}`}>{tag} · {wPhase.name}</span>
             </div>
             <div className="week-strip">
               {days.map((day, di) => {
@@ -213,7 +264,11 @@ export default function Home({ user, onStartSession, onDismissDeload, deloadDism
             <p className="session-note">{selectedSession.note}</p>
             <p className="session-duration">{selectedSession.duration}</p>
             {isPreview ? (
-              <p className="preview-note">Week {selectedWeek} — starts when you get there.</p>
+              <p className="preview-note">
+                {activeWeek.isRunIn
+                  ? `Run-in week ${activeWeek.runInWeek} — starts when you get there.`
+                  : `Week ${activeWeek.planWeek} — starts when you get there.`}
+              </p>
             ) : (
               <button className="btn-primary start-btn" onClick={() => onStartSession(selectedSession.id)}>
                 Start session

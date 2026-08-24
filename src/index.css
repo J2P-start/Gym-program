@@ -691,6 +691,19 @@ html, body, #root {
 .attached-session h3 { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
 .attached-session .btn-secondary { margin-top: 12px; }
 
+/* Training started before the plan's own start date — say so, rather than
+   showing a plan week that stands still until the calendar catches up. */
+.runin-note {
+  background: var(--bg2);
+  border-left: 2px solid var(--lavender);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text2);
+  margin-bottom: 14px;
+}
+
 /* Looking ahead: a future week's card is a dark panel rather than the pale
    "today" surface, so a preview never reads as the session you're about to do. */
 .today-card.preview { background: var(--bg2); color: var(--text); }

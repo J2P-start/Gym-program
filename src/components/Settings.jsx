@@ -5,7 +5,7 @@ import { get1RMs, setAll1RMs, getBlock, setBlock, getLogs, renameUser, getUsers,
 import { epley, bestEstimated1RM } from '../utils/oneRM';
 import { trainingWeek } from '../utils/progression';
 import { localDateStr } from '../utils/dates';
-import { currentPlanWeek, phaseForWeek, daysUntilRace, planStartFor } from '../utils/hyroxPhase';
+import { planPosition, phaseForWeek, daysUntilRace, planStartFor } from '../utils/hyroxPhase';
 
 function RMDelta({ baseline, current }) {
   if (!baseline || !current) return null;
@@ -27,9 +27,10 @@ export default function Settings({ user, onUserChange }) {
   const [saved, setSaved] = useState(false);
   const [hyrox, setHyroxState] = useState(() => getHyrox(user));
 
-  const derivedWeek = currentPlanWeek({ ...hyrox, weekOverride: null });
-  const activeWeek = currentPlanWeek(hyrox);
-  const activePhase = phaseForWeek(activeWeek);
+  const blockWeek = trainingWeek(user);
+  const derived = planPosition({ ...hyrox, weekOverride: null }, { runInWeek: blockWeek });
+  const pos = planPosition(hyrox, { runInWeek: blockWeek });
+  const activePhase = phaseForWeek(pos.templateWeek);
   const toRace = daysUntilRace(hyrox);
   const planStart = planStartFor(hyrox);
   const startLabel = planStart
@@ -149,14 +150,25 @@ export default function Settings({ user, onUserChange }) {
         <p className="settings-hint">
           17 weeks across Base, Build, Peak and Taper. Set your race date and the plan
           positions itself against it — week 17 is race week, so week 1 starts sixteen
-          weeks before it.
+          weeks before it. Training earlier than that puts you in a run-in of Base
+          weeks, which count toward your block and feed straight into week 1.
         </p>
 
         <div className="plan-status">
           <div className="plan-status-row">
             <span>Current week</span>
-            <strong>Week {activeWeek} — {activePhase.name}</strong>
+            <strong>
+              {pos.isRunIn
+                ? `Run-in week ${pos.runInWeek} — ${activePhase.name}`
+                : `Week ${pos.week} — ${activePhase.name}`}
+            </strong>
           </div>
+          {pos.isRunIn && (
+            <div className="plan-status-row">
+              <span>Plan starts in</span>
+              <strong>{pos.weeksToStart} {pos.weeksToStart === 1 ? 'week' : 'weeks'}</strong>
+            </div>
+          )}
           {toRace !== null && (
             <div className="plan-status-row">
               <span>Race day</span>
@@ -186,7 +198,11 @@ export default function Settings({ user, onUserChange }) {
             value={hyrox.weekOverride ?? ''}
             onChange={(e) => updateHyrox({ weekOverride: e.target.value ? Number(e.target.value) : null })}
           >
-            <option value="">Follow the calendar (week {derivedWeek})</option>
+            <option value="">
+              {derived.isRunIn
+                ? `Follow the calendar (run-in week ${derived.runInWeek})`
+                : `Follow the calendar (week ${derived.week})`}
+            </option>
             {Array.from({ length: TOTAL_WEEKS }, (_, i) => i + 1).map((w) => (
               <option key={w} value={w}>Week {w} — {phaseForWeek(w).name}</option>
             ))}
@@ -213,7 +229,7 @@ export default function Settings({ user, onUserChange }) {
 
       <section className="settings-section">
         <h3>Block</h3>
-        <p>Current block week: <strong>{trainingWeek(user)}</strong></p>
+        <p>Current block week: <strong>{blockWeek}</strong></p>
         <button className="btn-secondary" onClick={resetBlock}>Reset block to week 1</button>
       </section>
 
