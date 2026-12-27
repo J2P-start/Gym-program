@@ -1,11 +1,46 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef } from 'react';
 import { TRACKED_LIFTS } from '../data/workout';
 import { TOTAL_WEEKS } from '../data/hyrox';
 import { get1RMs, setAll1RMs, getBlock, setBlock, getLogs, renameUser, getUsers, getHyrox, setHyrox } from '../utils/storage';
+import { downloadBackup, parseBackup, summariseBackup, restoreBackup } from '../utils/backup';
 import { epley, bestEstimated1RM } from '../utils/oneRM';
 import { trainingWeek } from '../utils/progression';
 import { localDateStr } from '../utils/dates';
 import { planPosition, phaseForWeek, daysUntilRace, planStartFor } from '../utils/hyroxPhase';
+
+/** What a backup holds, per profile — shown before export and before restore. */
+function BackupSummary({ summary }) {
+  if (!summary) return null;
+  return (
+    <div className="backup-summary">
+      {summary.profiles.length === 0 && <p className="settings-hint">No profile data found.</p>}
+      {summary.profiles.map((p) => (
+        <div key={p.name} className="backup-profile">
+          <div className="backup-profile-head">
+            <strong>{p.name}</strong>
+            {p.name === summary.activeProfile
+              ? <span className="backup-tag">active</span>
+              : <span className="backup-tag backup-tag-dim">not shown in app</span>}
+          </div>
+          <div className="backup-stats">
+            <span>{p.sessions} session{p.sessions === 1 ? '' : 's'}</span>
+            <span>{p.oneRMs} 1RM{p.oneRMs === 1 ? '' : 's'}</span>
+            {p.firstDate && <span>{p.firstDate} → {p.lastDate}</span>}
+            {p.hasDraft && <span>draft in progress</span>}
+          </div>
+          {p.oneRMs > 0 && (
+            <div className="backup-lifts">
+              {Object.entries(p.lifts).map(([lift, kg]) => (
+                <div key={lift} className="backup-lift"><span>{lift}</span><span>{kg} kg</span></div>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+      <p className="settings-hint">{summary.keyCount} storage keys in total.</p>
+    </div>
+  );
+}
 
 function RMDelta({ baseline, current }) {
   if (!baseline || !current) return null;
@@ -26,6 +61,47 @@ export default function Settings({ user, onUserChange }) {
   const [newName, setNewName] = useState(user);
   const [saved, setSaved] = useState(false);
   const [hyrox, setHyroxState] = useState(() => getHyrox(user));
+
+  // Backup state: `pending` holds a parsed file awaiting confirmation, so a
+  // restore is never one tap — you see what is in the file before it lands.
+  const fileRef = useRef(null);
+  const [exported, setExported] = useState(null);
+  const [pending, setPending] = useState(null);
+  const [backupError, setBackupError] = useState(null);
+  const [restored, setRestored] = useState(null);
+
+  function handleExport() {
+    setBackupError(null);
+    try {
+      const backup = downloadBackup();
+      setExported(summariseBackup(backup));
+    } catch {
+      setBackupError('Could not build the export.');
+    }
+  }
+
+  async function handleFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';           // so picking the same file twice still fires
+    if (!file) return;
+    setBackupError(null);
+    setRestored(null);
+    try {
+      const result = parseBackup(await file.text());
+      if (!result.ok) { setBackupError(result.error); setPending(null); return; }
+      setPending({ backup: result.backup, summary: summariseBackup(result.backup) });
+    } catch {
+      setBackupError('Could not read that file.');
+      setPending(null);
+    }
+  }
+
+  function confirmRestore() {
+    const result = restoreBackup(pending.backup);
+    setPending(null);
+    if (!result.ok) { setBackupError(result.error); return; }
+    setRestored(result.written.length);
+  }
 
   const blockWeek = trainingWeek(user);
   const derived = planPosition({ ...hyrox, weekOverride: null }, { runInWeek: blockWeek });
@@ -106,6 +182,58 @@ export default function Settings({ user, onUserChange }) {
   return (
     <div className="settings-screen">
       <h2>Settings</h2>
+
+      <section className="settings-section">
+        <h3>Your data</h3>
+        <p className="settings-hint">
+          Everything this app knows lives in this browser only — clearing site data
+          or switching device loses it. Export writes every profile, session, 1RM and
+          setting to a dated file you keep; Import puts it all back.
+        </p>
+
+        <div className="backup-actions">
+          <button className="btn-primary" onClick={handleExport}>Export data</button>
+          <button className="btn-secondary" onClick={() => fileRef.current?.click()}>Import data</button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={handleFile}
+            style={{ display: 'none' }}
+          />
+        </div>
+
+        {backupError && <p className="backup-error">{backupError}</p>}
+
+        {restored !== null && (
+          <p className="backup-ok">
+            Restored {restored} storage {restored === 1 ? 'key' : 'keys'}. Reload the app to see it.
+          </p>
+        )}
+
+        {exported && (
+          <>
+            <p className="backup-ok">Exported. Keep this file somewhere safe.</p>
+            <BackupSummary summary={exported} />
+          </>
+        )}
+
+        {pending && (
+          <div className="backup-confirm">
+            <strong>Restore this backup?</strong>
+            <p className="settings-hint">
+              Taken {pending.summary.exportedAt?.slice(0, 10) ?? 'unknown date'}. This overwrites the
+              {' '}{pending.summary.keyCount} {pending.summary.keyCount === 1 ? 'key' : 'keys'} below with the
+              file's version. Anything not in the file is left alone.
+            </p>
+            <BackupSummary summary={pending.summary} />
+            <div className="backup-actions">
+              <button className="btn-primary" onClick={confirmRestore}>Restore</button>
+              <button className="btn-secondary" onClick={() => setPending(null)}>Cancel</button>
+            </div>
+          </div>
+        )}
+      </section>
 
       <section className="settings-section">
         <h3>1RM values</h3>

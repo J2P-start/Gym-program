@@ -2,6 +2,7 @@ import { localDateStr } from './dates';
 import { DEFAULT_HYROX } from '../data/hyrox';
 
 const KEY_USERS = 'bjj_users';
+const APP_PREFIX = 'bjj_';
 const key1RM = (u) => `bjj_1rm_${u}`;
 const keyLog = (u) => `bjj_log_${u}`;
 const keyBlock = (u) => `bjj_block_${u}`;
@@ -34,6 +35,65 @@ export function storageAvailable() {
     return true;
   } catch {
     return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Raw key access — for backup and restore only                        */
+/*                                                                     */
+/* These deliberately work in raw strings rather than parsed objects.  */
+/* A backup has to round-trip whatever is actually in storage, even a  */
+/* value this app can no longer parse: re-serialising through JSON     */
+/* would quietly "clean" a corrupt entry into something else, and the  */
+/* one job of a backup is to give back exactly what was there.         */
+/* ------------------------------------------------------------------ */
+
+/** Every app-owned key with its raw stored string, including keys for
+ *  profiles the UI no longer shows. */
+export function readAllAppKeys() {
+  const out = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(APP_PREFIX)) out[key] = localStorage.getItem(key);
+    }
+  } catch { /* storage unavailable — the caller sees an empty backup and says so */ }
+  return out;
+}
+
+/**
+ * Write raw strings back, all or nothing.
+ *
+ * A half-applied restore is worse than a failed one — it would leave logs from
+ * the backup beside 1RMs from the current state. So the current values are
+ * snapshotted first and rolled back if any write fails (a full quota being the
+ * realistic cause).
+ *
+ * Keys absent from `entries` are left alone rather than deleted: restoring an
+ * older backup should not destroy a profile that backup never knew about.
+ */
+export function writeRawKeys(entries) {
+  if (!entries || typeof entries !== 'object') return { ok: false, written: [], error: 'Nothing to restore' };
+  const pairs = Object.entries(entries)
+    .filter(([key, value]) => typeof key === 'string' && key.startsWith(APP_PREFIX) && typeof value === 'string');
+  if (pairs.length === 0) return { ok: false, written: [], error: 'No app data found in that file' };
+
+  const snapshot = pairs.map(([key]) => [key, localStorage.getItem(key)]);
+  const written = [];
+  try {
+    for (const [key, value] of pairs) {
+      localStorage.setItem(key, value);
+      written.push(key);
+    }
+    return { ok: true, written, error: null };
+  } catch {
+    for (const [key, prior] of snapshot) {
+      try {
+        if (prior === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, prior);
+      } catch { /* best effort — nothing more we can do from here */ }
+    }
+    return { ok: false, written: [], error: 'Restore failed — storage may be full. Your existing data was left unchanged.' };
   }
 }
 

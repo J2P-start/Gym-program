@@ -64,6 +64,16 @@ All keys are namespaced by username:
 | `bjj_hyrox_<user>` | `{ raceDate, weekOverride }` — Hyrox plan config; plan week 1 is derived from `raceDate` |
 | `bjj_draft_<user>` | `{ sessionId, date, exerciseSets }` — in-progress session, saved on every set |
 
+## Backup / restore
+
+`src/utils/backup.js` + the **Your data** section at the top of Settings. Export writes every `bjj_*` key to `gym-program-backup-YYYY-MM-DD.json`; Import validates, shows a per-profile summary, and restores behind a confirm step.
+
+Three things it does deliberately:
+
+- **Raw strings, not parsed objects.** `readAllAppKeys()`/`writeRawKeys()` work at the string level, so a value the app can no longer parse still round-trips byte-for-byte. Re-serialising through `JSON.parse`/`stringify` would quietly rewrite a corrupt entry, and the one job of a backup is to return exactly what was there.
+- **Sweeps by `bjj_` prefix, not by `getUsers()`.** The app is single-athlete, but keys from a second profile may still be in storage with no UI route to them. Enumerating from the users list would drop them silently.
+- **All-or-nothing restore.** `writeRawKeys()` snapshots current values first and rolls back if any write throws (a full quota being the realistic cause) — a half-applied restore would leave logs from the backup beside 1RMs from the current state. Keys absent from the file are left alone rather than deleted, so restoring an older backup can't destroy a profile it never knew about.
+
 **SessionLog entry shape:**
 ```js
 {
