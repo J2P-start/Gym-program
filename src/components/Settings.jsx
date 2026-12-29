@@ -1,12 +1,12 @@
 import { useState, useMemo, useRef } from 'react';
 import { TRACKED_LIFTS } from '../data/workout';
-import { TOTAL_WEEKS } from '../data/hyrox';
-import { get1RMs, setAll1RMs, getBlock, setBlock, getLogs, renameUser, getUsers, getHyrox, setHyrox } from '../utils/storage';
+import { ZONE2_MODALITIES } from '../data/programme';
+import { get1RMs, setAll1RMs, getBlock, setBlock, getLogs, renameUser, getUsers,
+         getProgramme, setProgramme } from '../utils/storage';
 import { downloadBackup, parseBackup, summariseBackup, restoreBackup } from '../utils/backup';
 import { epley, bestEstimated1RM } from '../utils/oneRM';
 import { trainingWeek } from '../utils/progression';
 import { localDateStr } from '../utils/dates';
-import { planPosition, phaseForWeek, daysUntilRace, planStartFor } from '../utils/hyroxPhase';
 
 /** What a backup holds, per profile — shown before export and before restore. */
 function BackupSummary({ summary }) {
@@ -60,7 +60,7 @@ export default function Settings({ user, onUserChange }) {
   const [repMaxInputs, setRepMaxInputs] = useState({});
   const [newName, setNewName] = useState(user);
   const [saved, setSaved] = useState(false);
-  const [hyrox, setHyroxState] = useState(() => getHyrox(user));
+  const [programme, setProgState] = useState(() => getProgramme(user));
 
   // Backup state: `pending` holds a parsed file awaiting confirmation, so a
   // restore is never one tap — you see what is in the file before it lands.
@@ -104,18 +104,9 @@ export default function Settings({ user, onUserChange }) {
   }
 
   const blockWeek = trainingWeek(user);
-  const derived = planPosition({ ...hyrox, weekOverride: null }, { runInWeek: blockWeek });
-  const pos = planPosition(hyrox, { runInWeek: blockWeek });
-  const activePhase = phaseForWeek(pos.templateWeek);
-  const toRace = daysUntilRace(hyrox);
-  const planStart = planStartFor(hyrox);
-  const startLabel = planStart
-    ? planStart.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
-    : 'Set a race date';
 
-  function updateHyrox(patch) {
-    setHyroxState((prev) => ({ ...prev, ...patch }));
-    setHyrox(user, patch);
+  function updateProgramme(patch) {
+    setProgState(setProgramme(user, patch));
   }
 
   // Baseline 1RM per lift, estimated from the raw sets of the earliest session
@@ -274,70 +265,136 @@ export default function Settings({ user, onUserChange }) {
       </section>
 
       <section className="settings-section">
-        <h3>Hyrox plan</h3>
+        <h3>Programme</h3>
         <p className="settings-hint">
-          17 weeks across Base, Build, Peak and Taper. Set your race date and the plan
-          positions itself against it — week 17 is race week, so week 1 starts sixteen
-          weeks before it. Training earlier than that puts you in a run-in of Base
-          weeks, which count toward your block and feed straight into week 1.
+          Two strength sessions, one easy aerobic session, BJJ three times a week and
+          Sunday for recovery.
         </p>
 
-        <div className="plan-status">
-          <div className="plan-status-row">
-            <span>Current week</span>
-            <strong>
-              {pos.isRunIn
-                ? `Run-in week ${pos.runInWeek} — ${activePhase.name}`
-                : `Week ${pos.week} — ${activePhase.name}`}
-            </strong>
-          </div>
-          {pos.isRunIn && (
-            <div className="plan-status-row">
-              <span>Plan starts in</span>
-              <strong>{pos.weeksToStart} {pos.weeksToStart === 1 ? 'week' : 'weeks'}</strong>
-            </div>
-          )}
-          {toRace !== null && (
-            <div className="plan-status-row">
-              <span>Race day</span>
-              <strong>{toRace >= 0 ? `${toRace} days away` : 'Been and gone'}</strong>
-            </div>
-          )}
-          <div className="plan-status-row">
-            <span>Week 1 starts</span>
-            <strong>{startLabel}</strong>
-          </div>
-        </div>
-
-        <label className="settings-field">
-          <span>Race date</span>
+        <label className="settings-toggle">
           <input
-            type="date"
-            className="name-input"
-            value={hyrox.raceDate}
-            onChange={(e) => updateHyrox({ raceDate: e.target.value })}
+            type="checkbox"
+            checked={programme.swapStrengthDays}
+            onChange={(e) => updateProgramme({ swapStrengthDays: e.target.checked })}
           />
+          <span>
+            <strong>Squat day on Monday</strong>
+            <span className="settings-hint">
+              Strength B holds the back squat, and by default it lands on Friday — the day
+              before Saturday BJJ. Turn this on to swap the two, putting the heavier
+              lower-body work after Sunday&rsquo;s recovery instead.
+            </span>
+          </span>
         </label>
 
         <label className="settings-field">
-          <span>Which week am I on?</span>
+          <span>Zone 2 default</span>
           <select
             className="name-input"
-            value={hyrox.weekOverride ?? ''}
-            onChange={(e) => updateHyrox({ weekOverride: e.target.value ? Number(e.target.value) : null })}
+            value={programme.zone2Modality}
+            onChange={(e) => updateProgramme({ zone2Modality: e.target.value })}
           >
-            <option value="">
-              {derived.isRunIn
-                ? `Follow the calendar (run-in week ${derived.runInWeek})`
-                : `Follow the calendar (week ${derived.week})`}
-            </option>
-            {Array.from({ length: TOTAL_WEEKS }, (_, i) => i + 1).map((w) => (
-              <option key={w} value={w}>Week {w} — {phaseForWeek(w).name}</option>
-            ))}
+            {ZONE2_MODALITIES.map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
         </label>
         <p className="settings-hint">
-          Set this if life has shifted the plan and the calendar no longer matches where you actually are.
+          The bike asks least of knees and ankles, which already take a beating on the
+          mats, and it is the easiest to keep genuinely easy. You can change the modality
+          on the day either way.
+        </p>
+
+        {Object.keys(programme.extraSets ?? {}).length > 0 && (
+          <div className="plan-status">
+            {Object.entries(programme.extraSets).map(([lift, extra]) => (
+              <div className="plan-status-row" key={lift}>
+                <span>{lift}</span>
+                <strong>+{extra} set</strong>
+              </div>
+            ))}
+            <button className="btn-dismiss" onClick={() => updateProgramme({ extraSets: {} })}>
+              Back to 3 sets
+            </button>
+          </div>
+        )}
+
+        {Object.keys(programme.rirOffsets ?? {}).length > 0 && (
+          <>
+            <h4 className="settings-subhead">Load corrections</h4>
+            <p className="settings-hint">
+              Adjustments built up from how your sets have actually felt. These sit on top
+              of the percentage, never inside your 1RM.
+            </p>
+            <div className="plan-status">
+              {Object.entries(programme.rirOffsets)
+                .filter(([, kg]) => kg !== 0)
+                .map(([lift, kg]) => (
+                  <div className="plan-status-row" key={lift}>
+                    <span>{lift}</span>
+                    <strong>{kg > 0 ? '+' : '\u2212'}{Math.abs(kg)} kg</strong>
+                  </div>
+                ))}
+              <button className="btn-dismiss" onClick={() => updateProgramme({ rirOffsets: {} })}>
+                Reset corrections
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+
+      <section className="settings-section">
+        <h3>How this works</h3>
+
+        <h4 className="settings-subhead">Effort</h4>
+        <p className="settings-hint">
+          Every working set stops 1&ndash;3 reps short of failure. The percentages are set
+          so that holds: 75&ndash;80% for sets of 4&ndash;5, 68&ndash;73% for 6&ndash;8,
+          63&ndash;68% for 8&ndash;10. Higher numbers would mean grinding every set, which
+          costs you more on the mats than it buys in the gym.
+        </p>
+
+        <h4 className="settings-subhead">Reps in reserve</h4>
+        <p className="settings-hint">
+          After each set you can tap how many reps you had left. If every set of a lift
+          ends at 3 or more, the next session adds one increment; if any set hits 0, it
+          takes one off. Otherwise it holds. This corrects for the fact that estimated
+          1RMs drift, especially when they come from higher-rep sets. The correction sits
+          beside your 1RM rather than changing it, and sets logged without an RIR move
+          nothing.
+        </p>
+
+        <h4 className="settings-subhead">Lifts without a 1RM</h4>
+        <p className="settings-hint">
+          Rows, split squats, hamstring curls, neck work and weighted pull-ups use double
+          progression: build reps to the top of the range on every set, then add the
+          smallest increment &mdash; 1.25 kg upper body, 2.5 kg lower &mdash; and drop back
+          to the bottom of the range. A flat 2.5 kg jump is over 10% on a dumbbell, which
+          buys a stall rather than progress. The Copenhagen plank adds 5 seconds a side up
+          to 30, then moves to a longer lever.
+        </p>
+
+        <h4 className="settings-subhead">Easier weeks</h4>
+        <p className="settings-hint">
+          Fatigue comes first and the calendar second. A lighter week is prompted when you
+          rate two of three recent sessions at 4 or 5, when a tracked lift&rsquo;s estimate
+          declines three sessions running, or when a main lift hits 0 reps in reserve twice
+          in a row. Only if none of those has fired does the clock speak at all, and then
+          only after eight weeks, as a suggestion. An easier week is the same weights for
+          half the sets &mdash; the load is what maintains strength, the volume is what
+          costs you.
+        </p>
+
+        <h4 className="settings-subhead">Adding volume</h4>
+        <p className="settings-hint">
+          After eight weeks with no easier week needed and an average of 2 or more reps in
+          reserve, the app offers a fourth set on the trap bar deadlift and back squat.
+          It is always an offer, never automatic.
+        </p>
+
+        <h4 className="settings-subhead">Explosive work</h4>
+        <p className="settings-hint">
+          Strength A opens with box jumps or med ball throws, 3&times;3 with full rest.
+          These are logged but carry no 1RM and no progression rule: rate of force
+          development is trained by intent, not by creeping load.
         </p>
       </section>
 

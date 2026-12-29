@@ -94,7 +94,11 @@ export function summariseBackup(backup) {
 
   for (const [key, raw] of Object.entries(data)) {
     if (key === 'bjj_users') continue;
-    const match = /^bjj_(1rm|log|block|hyrox|draft)_(.+)$/.exec(key);
+    // Every per-profile key type, so a new one is attributed to its profile in
+    // the summary rather than counted as an anonymous extra. Restore works off
+    // the raw map regardless, so an unlisted type was never at risk — it just
+    // would not have been shown.
+    const match = /^bjj_(1rm|log|block|hyrox|draft|programme|schema)_(.+)$/.exec(key);
     if (!match) continue;
     const [, kind, name] = match;
     const p = profileOf(name);

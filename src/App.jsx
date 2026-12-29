@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import ProfileSelector from './components/ProfileSelector';
 import { getUsers } from './utils/storage';
+import { migrate } from './utils/migrate';
 import Home from './components/Home';
 import SessionScreen from './components/SessionScreen';
 import Progress from './components/Progress';
@@ -14,6 +15,13 @@ export default function App() {
   const [deloadDismissed, setDeloadDismissed] = useState(false);
   const [lastFinished, setLastFinished] = useState(0);
   const [recoveryChecked, setRecoveryChecked] = useState({});
+
+  // Additive migrations, once per load. Steps are idempotent and swallow their
+  // own failures, so a malformed key can never stop the app from opening — a
+  // user with broken data still gets an app they can export from.
+  useEffect(() => {
+    if (user) migrate(user);
+  }, [user]);
 
   if (!user) {
     return <ProfileSelector onSelect={(name) => { setUser(name); setTab('home'); }} />;
@@ -40,7 +48,7 @@ export default function App() {
             deloadDismissed={deloadDismissed}
             lastFinished={lastFinished}
             onDismissDeload={() => setDeloadDismissed(true)}
-            onStartSession={(id) => setSession({ id, isDeload: false })}
+            onStartSession={(id, isDeload = false) => setSession({ id, isDeload })}
           />
         )}
         {tab === 'progress' && <Progress user={user} />}

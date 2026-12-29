@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { blockPercent, blockWeight, weekStart, trainingWeek, DELOAD_PERCENT } from './progression';
+import { blockPercent, blockWeight, weekStart, trainingWeek, deloadSets,
+         rirAdjustment, doubleProgression, timeProgression } from './progression';
 
 vi.mock('./storage', () => ({
   getLogs: vi.fn(),
@@ -38,10 +39,14 @@ describe('blockPercent', () => {
     expect(blockPercent([75, 80], 5)).toBe(80);
   });
 
-  it('always returns 60% on deload regardless of week or range', () => {
-    expect(blockPercent([80, 85], 1, true)).toBe(DELOAD_PERCENT);
-    expect(blockPercent([80, 85], 5, true)).toBe(DELOAD_PERCENT);
-    expect(blockPercent([70, 70], 3, true)).toBe(DELOAD_PERCENT);
+  // A deload used to drop the bar to 60%. It now keeps the weight and halves
+  // the sets instead, so the percentage no longer knows about deloads at all.
+  it('is unaffected by a deload — the set count carries it now', () => {
+    expect(blockPercent([75, 80], 1)).toBe(75);
+    expect(blockPercent([75, 80], 5)).toBe(80);
+    expect(deloadSets(3)).toBe(2);
+    expect(deloadSets(2)).toBe(1);
+    expect(deloadSets(1)).toBe(1);
   });
 
   it('treats missing or invalid week as week 1', () => {
@@ -58,8 +63,24 @@ describe('blockWeight', () => {
     expect(blockWeight(130, [80, 85], 5)).toBe(110);
   });
 
-  it('uses 60% on deload', () => {
-    expect(blockWeight(130, [80, 85], 5, true)).toBe(77.5); // 130 * 0.6 = 78 → 77.5
+  it('keeps the working weight on a deload', () => {
+    expect(blockWeight(130, [75, 80], 5)).toBe(105);   // 130 * 0.80 = 104 -> 105
+  });
+
+  it('rounds to the exercise increment, so overhead press moves in 1.25s', () => {
+    // 60 * 0.68 = 40.8 — to 2.5 that is 40, but a press can take 41.25.
+    expect(blockWeight(60, [68, 73], 1, { increment: 2.5 })).toBe(40);
+    expect(blockWeight(60, [68, 73], 1, { increment: 1.25 })).toBe(41.25);
+  });
+
+  it('applies the RIR offset on top of the percentage, not inside the 1RM', () => {
+    const base = blockWeight(140, [75, 80], 1);
+    expect(blockWeight(140, [75, 80], 1, { offset: 2.5 })).toBe(base + 2.5);
+    expect(blockWeight(140, [75, 80], 1, { offset: -2.5 })).toBe(base - 2.5);
+  });
+
+  it('never suggests a negative load however far the offset has fallen', () => {
+    expect(blockWeight(40, [75, 80], 1, { offset: -500 })).toBe(0);
   });
 });
 
@@ -113,5 +134,93 @@ describe('trainingWeek', () => {
     getBlock.mockReturnValue({ week: 1, startDate: null, lastDeloadDate: null });
     getLogs.mockReturnValue([log('2026-05-25'), log('2026-06-01')]);
     expect(trainingWeek('user', '2026-06-12')).toBe(3);
+  });
+});
+
+describe('rirAdjustment', () => {
+  const sets = (...rirs) => rirs.map((rir, i) => ({ setNumber: i + 1, actualWeight: 100, reps: 5, completed: true, rir }));
+
+  it('adds an increment when every set finished with 3 or more left', () => {
+    expect(rirAdjustment(sets(3, 3, 4), 2.5)).toBe(2.5);
+    expect(rirAdjustment(sets(4, 4, 4), 1.25)).toBe(1.25);
+  });
+
+  it('takes one off when any set reached failure', () => {
+    expect(rirAdjustment(sets(3, 3, 0), 2.5)).toBe(-2.5);
+    expect(rirAdjustment(sets(0, 4, 4), 1.25)).toBe(-1.25);
+  });
+
+  it('holds inside the target band', () => {
+    expect(rirAdjustment(sets(1, 2, 2), 2.5)).toBe(0);
+    expect(rirAdjustment(sets(3, 3, 1), 2.5)).toBe(0);
+  });
+
+  it('holds when any set has no RIR, so old history moves nothing', () => {
+    // This is the guarantee that sets logged before RIR existed load and
+    // calculate exactly as they always did.
+    expect(rirAdjustment([
+      { actualWeight: 100, reps: 5, completed: true },
+      { actualWeight: 100, reps: 5, completed: true },
+    ], 2.5)).toBe(0);
+    expect(rirAdjustment([...sets(3, 3), { actualWeight: 100, reps: 5, completed: true }], 2.5)).toBe(0);
+  });
+
+  it('holds on an empty or missing set list', () => {
+    expect(rirAdjustment([], 2.5)).toBe(0);
+    expect(rirAdjustment(null, 2.5)).toBe(0);
+    expect(rirAdjustment(undefined, 2.5)).toBe(0);
+  });
+
+  it('prefers backing off: a 0 outweighs otherwise easy sets', () => {
+    expect(rirAdjustment(sets(4, 4, 0), 2.5)).toBe(-2.5);
+  });
+});
+
+describe('doubleProgression', () => {
+  const at = (weight, ...reps) => reps.map((r, i) => ({ setNumber: i + 1, actualWeight: weight, reps: r, completed: true }));
+
+  it('steps the load up once every set reaches the top of the range', () => {
+    expect(doubleProgression(at(20, 10, 10, 10), [8, 10], 1.25))
+      .toEqual({ weight: 21.25, reps: 8, advanced: true });
+  });
+
+  it('holds the load while any set is still short', () => {
+    expect(doubleProgression(at(20, 10, 9, 8), [8, 10], 1.25))
+      .toEqual({ weight: 20, reps: 10, advanced: false });
+  });
+
+  it('uses the lower-body increment where the exercise asks for it', () => {
+    expect(doubleProgression(at(40, 8, 8), [8, 8], 2.5).weight).toBe(42.5);
+  });
+
+  it('returns nothing when there is no history to read', () => {
+    expect(doubleProgression([], [8, 10], 1.25)).toBeNull();
+    expect(doubleProgression(null, [8, 10], 1.25)).toBeNull();
+    expect(doubleProgression(at(20, 10), null, 1.25)).toBeNull();
+  });
+
+  it('ignores sets that were not completed', () => {
+    const mixed = [...at(20, 10, 10), { setNumber: 3, actualWeight: 20, reps: 4, completed: false }];
+    expect(doubleProgression(mixed, [8, 10], 1.25).advanced).toBe(true);
+  });
+});
+
+describe('timeProgression', () => {
+  const held = (...secs) => secs.map((t, i) => ({ setNumber: i + 1, timeSec: t, completed: true }));
+
+  it('adds a few seconds a side until the top of the range', () => {
+    expect(timeProgression(held(20, 20), [20, 30], 5)).toEqual({ seconds: 25, harderVariation: false });
+  });
+
+  it('calls for a harder lever once the top is held', () => {
+    expect(timeProgression(held(30, 30), [20, 30], 5)).toEqual({ seconds: 30, harderVariation: true });
+  });
+
+  it('never overshoots the top of the range', () => {
+    expect(timeProgression(held(28), [20, 30], 5).seconds).toBe(30);
+  });
+
+  it('returns nothing without history', () => {
+    expect(timeProgression([], [20, 30], 5)).toBeNull();
   });
 });

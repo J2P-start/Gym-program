@@ -2,9 +2,11 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import { TRACKED_LIFTS } from '../data/workout';
 import { getSessionById } from '../data/sessions';
 import { get1RMs, set1RM, addLog, updateLastLog, replaceLog, patchLog, findTodaysLog, getBlock, setBlock,
-         getLastSession, getDraft, saveDraft, clearDraft } from '../utils/storage';
+         getLastSession, getDraft, saveDraft, clearDraft, getProgramme, bumpRirOffset } from '../utils/storage';
+import { ZONE2_MODALITIES } from '../data/programme';
 import { bestEstimated1RM } from '../utils/oneRM';
-import { blockPercent, blockWeight, trainingWeek } from '../utils/progression';
+import { blockPercent, blockWeight, trainingWeek, deloadSets, rirAdjustment,
+         doubleProgression, timeProgression, RIR_MAX } from '../utils/progression';
 import { localDateStr } from '../utils/dates';
 import { warmupSets } from '../utils/warmup';
 import { parseTime, formatTime } from '../utils/time';
@@ -18,6 +20,8 @@ const FIELDS = {
   reps:     { label: 'reps', placeholder: 'reps',  inputType: 'number' },
   distance: { label: 'm',    placeholder: 'm',     inputType: 'number' },
   time:     { label: 'time', placeholder: 'mm:ss', inputType: 'text' },
+  hr:       { label: 'bpm',  placeholder: 'bpm',   inputType: 'number' },
+  modality: { label: 'on',   placeholder: 'on',    inputType: 'select', options: ZONE2_MODALITIES },
 };
 
 const trackOf = (exercise) => exercise.track ?? DEFAULT_TRACK;
@@ -34,7 +38,7 @@ function logToExerciseSets(session, entry, isDeload) {
   for (const ex of session.exercises) {
     const sets = byName.get(ex.name) ?? [];
     if (!sets.length) continue;
-    const setCount = isDeload ? Math.max(1, ex.sets - 1) : ex.sets;
+    const setCount = isDeload ? deloadSets(ex.sets) : ex.sets;
     out[keyOf(ex)] = { name: ex.name, sets, complete: sets.length >= setCount };
   }
   return out;
@@ -100,26 +104,33 @@ function WarmupChecklist({ items }) {
   );
 }
 
-function calcWeight(exercise, oneRMs, isDeload, week) {
+function calcWeight(exercise, oneRMs, isDeload, week, offset = 0) {
   if (exercise.loadType !== 'percent') return null;
   const rm = oneRMs[exercise.name];
   if (!rm) return null;
-  return blockWeight(rm, exercise.percentRange, week, isDeload);
+  return blockWeight(rm, exercise.percentRange, week, {
+    increment: exercise.increment ?? 2.5,
+    offset,
+  });
 }
 
-function SetRow({ setNum, exercise, oneRMs, isDeload, week, prevSet, restored, onChange }) {
+function SetRow({ setNum, exercise, oneRMs, isDeload, week, prevSet, restored, offset, suggestion, onChange }) {
   const track = trackOf(exercise);
-  const suggested = calcWeight(exercise, oneRMs, isDeload, week);
+  const suggested = calcWeight(exercise, oneRMs, isDeload, week, offset);
   const [values, setValues] = useState(() => ({
     // A restored draft wins over everything: it is what you actually logged.
-    // Otherwise prescribed percentage, then what you lifted last time, then the
-    // prescribed starting load for exercises that name one.
-    weight: restored?.actualWeight ?? suggested ?? prevSet?.actualWeight ?? exercise.defaults?.weight ?? '',
-    reps: restored?.reps ?? exercise.reps ?? '',
+    // Otherwise prescribed percentage, then the double-progression target, then
+    // what you lifted last time, then the prescribed starting load.
+    weight: restored?.actualWeight ?? suggested ?? suggestion?.weight ?? prevSet?.actualWeight ?? exercise.defaults?.weight ?? '',
+    reps: restored?.reps ?? suggestion?.reps ?? exercise.reps ?? '',
     distance: restored?.distanceM ?? exercise.defaults?.distance ?? '',
-    time: restored?.timeSec ? formatTime(restored.timeSec) : '',
+    time: restored?.timeSec ? formatTime(restored.timeSec)
+      : (suggestion?.seconds ? formatTime(suggestion.seconds) : ''),
+    hr: restored?.heartRate ?? '',
+    modality: restored?.modality ?? exercise.defaults?.modality ?? '',
   }));
   const [done, setDone] = useState(!!restored);
+  const [rir, setRir] = useState(restored?.rir ?? null);
 
   useEffect(() => {
     // Never overwrite a set that has already been logged and restored.
@@ -151,32 +162,95 @@ function SetRow({ setNum, exercise, oneRMs, isDeload, week, prevSet, restored, o
     };
     if (track.includes('distance')) entry.distanceM = parseFloat(values.distance) || 0;
     if (track.includes('time')) entry.timeSec = parseTime(values.time);
+    if (track.includes('hr') && values.hr !== '') entry.heartRate = parseInt(values.hr) || 0;
+    if (track.includes('modality') && values.modality) entry.modality = values.modality;
+    if (rir !== null) entry.rir = rir;
     onChange(setNum, entry);
   }
 
+  // RIR is recorded after the set is ticked, so the row stays uncluttered while
+  // you are lifting and the taps appear exactly when you can answer them.
+  function pickRir(value) {
+    const next = rir === value ? null : value;
+    setRir(next);
+    if (done) {
+      const entry = { setNumber: setNum, actualWeight: parseFloat(values.weight) || 0,
+        reps: parseInt(values.reps) || 0, completed: true };
+      if (track.includes('distance')) entry.distanceM = parseFloat(values.distance) || 0;
+      if (track.includes('time')) entry.timeSec = parseTime(values.time);
+      if (track.includes('hr') && values.hr !== '') entry.heartRate = parseInt(values.hr) || 0;
+      if (track.includes('modality') && values.modality) entry.modality = values.modality;
+      if (next !== null) entry.rir = next;
+      onChange(setNum, entry);
+    }
+  }
+
   return (
-    <div className={`set-row ${done ? 'set-done' : ''}`}>
-      <span className="set-num">{setNum}</span>
-      {track.map((field) => (
-        <input
-          key={field}
-          type={FIELDS[field].inputType}
-          className="set-input"
-          placeholder={FIELDS[field].placeholder}
-          value={values[field]}
-          onChange={(e) => update(field, e.target.value)}
-          disabled={done}
-        />
-      ))}
-      <button className={`btn-set-done ${done ? 'checked' : ''}`} onClick={toggleDone}>
-        {done ? '✓' : 'Done'}
-      </button>
-    </div>
+    <>
+      <div className={`set-row ${done ? 'set-done' : ''}`}>
+        <span className="set-num">{setNum}</span>
+        {track.map((field) => (
+          FIELDS[field].inputType === 'select' ? (
+            <select
+              key={field}
+              className="set-input"
+              value={values[field]}
+              onChange={(e) => update(field, e.target.value)}
+              disabled={done}
+            >
+              {FIELDS[field].options.map((o) => <option key={o} value={o}>{o}</option>)}
+            </select>
+          ) : (
+            <input
+              key={field}
+              type={FIELDS[field].inputType}
+              className="set-input"
+              placeholder={FIELDS[field].placeholder}
+              value={values[field]}
+              onChange={(e) => update(field, e.target.value)}
+              disabled={done}
+            />
+          )
+        ))}
+        <button className={`btn-set-done ${done ? 'checked' : ''}`} onClick={toggleDone}>
+          {done ? '✓' : 'Done'}
+        </button>
+      </div>
+      {exercise.logRIR && done && (
+        <div className="rir-row">
+          <span className="rir-label">Reps left</span>
+          {[0, 1, 2, 3, RIR_MAX].map((v) => (
+            <button
+              key={v}
+              className={`rir-chip ${rir === v ? 'active' : ''} ${v === 0 ? 'rir-zero' : ''}`}
+              onClick={() => pickRir(v)}
+            >
+              {v === RIR_MAX ? '4+' : v}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
-function ExerciseCard({ exercise, oneRMs, isDeload, week, prevSets, restoredSets, onSetsChange }) {
-  const setCount = isDeload ? Math.max(1, exercise.sets - 1) : exercise.sets;
+function ExerciseCard({ exercise, oneRMs, isDeload, week, prevSets, restoredSets, programme, onSetsChange }) {
+  // An accepted volume suggestion adds a working set to a main lift.
+  const totalSets = exercise.sets + (programme?.extraSets?.[exercise.name] ?? 0);
+  const setCount = isDeload ? deloadSets(totalSets) : totalSets;
+  const offset = programme?.rirOffsets?.[exercise.name] ?? 0;
+
+  // Lifts with no 1RM progress by filling the rep range first, then taking the
+  // smallest step up — a flat +2.5 kg is over 10% on a dumbbell.
+  const suggestion = (() => {
+    if (exercise.progression === 'double') {
+      return doubleProgression(prevSets, exercise.repRange, exercise.increment ?? 2.5);
+    }
+    if (exercise.progression === 'time') {
+      return timeProgression(prevSets, exercise.timeRange, exercise.timeStep ?? 5);
+    }
+    return null;
+  })();
   const track = trackOf(exercise);
   const [completedSets, setCompletedSets] = useState(
     () => Object.fromEntries((restoredSets ?? []).map((set, i) => [i + 1, set])),
@@ -200,14 +274,18 @@ function ExerciseCard({ exercise, oneRMs, isDeload, week, prevSets, restoredSets
   useEffect(() => {
     const ordered = Array.from({ length: setCount }, (_, i) => completedSets[i + 1]).filter(Boolean);
     const full = ordered.length === setCount;
-    // Auto-collapse a finished exercise to keep the screen tidy
-    if (full) setCollapsed(true);
+    // Auto-collapse a finished exercise to keep the screen tidy — but not while
+    // a completed set is still waiting for its RIR tap, or ticking the last set
+    // would hide the control before it could be answered.
+    const awaitingRir = exercise.logRIR
+      && ordered.some((s) => typeof s.rir !== 'number');
+    if (full && !awaitingRir) setCollapsed(true);
     onSetsChange(exerciseKey, exercise.name, ordered, full);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- onSetsChange is recreated by the parent each render; including it would loop
-  }, [completedSets, setCount, exerciseKey, exercise.name]);
+  }, [completedSets, setCount, exerciseKey, exercise.name, exercise.logRIR]);
 
-  const suggested = calcWeight(exercise, oneRMs, isDeload, week);
-  const pct = exercise.loadType === 'percent' ? blockPercent(exercise.percentRange, week, isDeload) : null;
+  const suggested = calcWeight(exercise, oneRMs, isDeload, week, offset);
+  const pct = exercise.loadType === 'percent' ? blockPercent(exercise.percentRange, week) : null;
   const loadLabel = (() => {
     if (exercise.loadType === 'percent') {
       return suggested ? `${pct}% → ${suggested} kg` : `${pct}% 1RM — set your 1RM`;
@@ -262,6 +340,19 @@ function ExerciseCard({ exercise, oneRMs, isDeload, week, prevSets, restoredSets
             <span className="load-label">{loadLabel}</span>
             {restLabel && <span className="rest-label">{restLabel}</span>}
           </div>
+          {/* The programme's central rule, where the sets are actually logged. */}
+          {exercise.cue && <span className="effort-cue">{exercise.cue}</span>}
+          {offset !== 0 && (
+            <span className="rir-offset-note">
+              {offset > 0 ? '+' : '\u2212'}{Math.abs(offset)} kg from how recent sets felt
+            </span>
+          )}
+          {suggestion?.advanced && (
+            <span className="progress-note">Rep range filled last time \u2014 load stepped up, back to {exercise.repRange?.[0]} reps</span>
+          )}
+          {suggestion?.harderVariation && (
+            <span className="progress-note">Holding {exercise.timeRange?.[1]} sec \u2014 move to a longer lever instead of adding time</span>
+          )}
           {exercise.raceSpec && <span className="race-spec">Race: {exercise.raceSpec}</span>}
           {/* Skipped when the effort guidance is already the load label, which is
               the case for exercises whose only "load" is a pacing instruction. */}
@@ -288,6 +379,8 @@ function ExerciseCard({ exercise, oneRMs, isDeload, week, prevSets, restoredSets
                 week={week}
                 prevSet={prevSets?.[i] ?? null}
                 restored={restoredSets?.[i] ?? null}
+                offset={offset}
+                suggestion={suggestion}
                 onChange={handleSetChange}
               />
             ))}
@@ -300,6 +393,7 @@ function ExerciseCard({ exercise, oneRMs, isDeload, week, prevSets, restoredSets
 export default function SessionScreen({ user, sessionId, isDeload, onFinish, onBack }) {
   const session = getSessionById(sessionId);
   const [oneRMs, setOneRMs] = useState(() => get1RMs(user));
+  const [programme] = useState(() => getProgramme(user));
   // key → { name, sets, complete }. Partial entries are kept so a session can
   // be finished early with whatever was actually done.
   // Three sources, in order: an in-progress draft, then a session already
@@ -361,6 +455,25 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
         set1RM(user, name, est);
         updated[name] = est;
         summary[name] = est;
+      }
+    }
+
+    // Move the per-lift load correction from how the sets actually felt.
+    //
+    // Deliberately separate from the 1RM above: Epley estimates drift,
+    // especially off higher-rep sets, so the stored 1RM keeps its own rule
+    // (higher only) while RIR corrects the prescription on top of it. Sets with
+    // no RIR return 0, which is what leaves old history alone.
+    if (!isDeload) {
+      for (const ex of session.exercises) {
+        // Only percent-loaded lifts read an offset. A double-progression lift
+        // answers the same signal with its reps, so storing kg against it would
+        // be a correction that nothing applies.
+        if (!ex.logRIR || ex.loadType !== 'percent') continue;
+        const logged = exerciseSets[keyOf(ex)];
+        if (!logged?.complete) continue;
+        const delta = rirAdjustment(logged.sets, ex.increment ?? 2.5);
+        if (delta !== 0) bumpRirOffset(user, ex.name, delta);
       }
     }
 
@@ -493,6 +606,7 @@ export default function SessionScreen({ user, sessionId, isDeload, onFinish, onB
             week={blockWeek}
             prevSets={prevExercises[ex.name] ?? null}
             restoredSets={draftSets[keyOf(ex)]?.sets ?? null}
+            programme={programme}
             onSetsChange={handleSetsChange}
           />
         ))}

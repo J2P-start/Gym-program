@@ -1,8 +1,22 @@
+// Lifts that get an estimated 1RM updated after each session (Epley).
+//
+// This list only ever grows. Romanian deadlift, hip thrust and power clean are
+// no longer in the active programme, but removing them would take their charts
+// and stored 1RMs out of the app — so they stay, and their history stays
+// viewable on the Progress tab.
 export const TRACKED_LIFTS = [
   'Back squat',
   'Romanian deadlift',
   'Barbell bench press',
   'Trap bar deadlift',
+  'Barbell hip thrust',
+  'Power clean / hang clean',
+  'Overhead press',
+];
+
+/** Lifts dropped from the active programme — kept for history, not prescribed. */
+export const RETIRED_LIFTS = [
+  'Romanian deadlift',
   'Barbell hip thrust',
   'Power clean / hang clean',
 ];

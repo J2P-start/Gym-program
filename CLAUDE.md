@@ -4,7 +4,9 @@
 
 A client-side React PWA for tracking a structured gym programme. No backend — all data lives in `localStorage`. Deployed to GitHub Pages.
 
-The app runs a **17-week Hyrox Doubles plan** (Base → Build → Peak → Taper) layered on top of the original BJJ strength programme. The strength lifts, 1RM tracking, progress charts, deload logic and Recovery tab are unchanged; the weekly schedule is now phase-driven rather than fixed.
+The app runs a **strength programme built around three BJJ sessions a week**: two strength days, one easy aerobic day, and Sunday for recovery. 1RM tracking, the Epley estimate, progress charts and the Recovery tab are unchanged from the original BJJ app.
+
+Two earlier programmes have been retired but not deleted — the original BJJ strength sessions and a 17-week Hyrox Doubles plan. Their sessions stay in the registry so old logs resolve, their lifts stay in `TRACKED_LIFTS` so the charts and stored 1RMs survive, and `bjj_hyrox_<user>` is left untouched in storage. Nothing logged has ever been removed.
 
 ## Tech Stack
 
@@ -37,14 +39,17 @@ src/
 │   ├── Recovery.jsx        # Recovery day checklist
 │   └── ProfileSelector.jsx # First-run name setup (single athlete)
 ├── data/
-│   ├── workout.js          # Strength lifts, TRACKED_LIFTS, legacy BJJ sessions
-│   ├── hyrox.js            # Phases, stations, Hyrox sessions, weekly templates
+│   ├── programme.js        # ACTIVE: Strength A/B, Zone 2, the weekly template
+│   ├── cues.js             # Effort cues shown on exercise cards
+│   ├── workout.js          # TRACKED_LIFTS, RETIRED_LIFTS, legacy BJJ sessions
+│   ├── hyrox.js            # Retired: phases, stations, Hyrox sessions
 │   └── sessions.js         # getSessionById() — every session, keyed by id
 ├── utils/
 │   ├── storage.js          # localStorage API (all reads/writes go here)
 │   ├── oneRM.js            # Epley formula, workingWeight(), bestEstimated1RM()
-│   ├── deload.js           # Deload trigger logic (fatigue, stall, 7-week cap)
-│   ├── hyroxPhase.js       # Date → plan week → phase
+│   ├── deload.js           # Deload triggers + volume suggestion
+│   ├── migrate.js          # Versioned, additive schema migrations
+│   ├── hyroxPhase.js       # Retired: date → plan week → phase
 │   ├── hyroxStats.js       # Run pace/volume + station rates, read back from logs
 │   └── time.js             # parseTime()/formatTime() for mm:ss durations
 ├── index.css               # All styles (~600 lines, dark theme, CSS variables)
@@ -61,8 +66,12 @@ All keys are namespaced by username:
 | `bjj_1rm_<user>` | `{ [exerciseName]: number }` — estimated 1RMs in kg |
 | `bjj_log_<user>` | `SessionLog[]` — full workout history |
 | `bjj_block_<user>` | `{ week, startDate, lastDeloadDate }` — block progression |
-| `bjj_hyrox_<user>` | `{ raceDate, weekOverride }` — Hyrox plan config; plan week 1 is derived from `raceDate` |
+| `bjj_hyrox_<user>` | `{ raceDate, weekOverride }` — retired Hyrox config; kept, never read by the active UI |
 | `bjj_draft_<user>` | `{ sessionId, date, exerciseSets }` — in-progress session, saved on every set |
+| `bjj_programme_<user>` | `{ swapStrengthDays, zone2Modality, rirOffsets, extraSets, dismissedVolumeBump }` |
+| `bjj_schema_<user>` | `number` — schema version, so migrations run once |
+
+**No key is ever renamed or deleted.** New state goes in a new key; `renameUser()` carries every key including the two new ones.
 
 ## Backup / restore
 
@@ -90,7 +99,11 @@ Three things it does deliberately:
       // distanceM / timeSec are added only for exercises that track them.
       // actualWeight and reps are always written, so every existing reader
       // (charts, 1RM estimation, deload) works against one unchanged shape.
-      sets: [{ setNumber, actualWeight, reps, completed, distanceM?, timeSec? }]
+      // rir, heartRate and modality are added only where the exercise asks for
+      // them. Every optional field is absent on older sets, and every reader
+      // treats absent as "no information" rather than as a zero.
+      sets: [{ setNumber, actualWeight, reps, completed,
+               distanceM?, timeSec?, rir?, heartRate?, modality? }]
     }
   ]
 }
@@ -98,7 +111,7 @@ Three things it does deliberately:
 
 ## Exercise Load Types
 
-Defined in `src/data/workout.js`. Each exercise has a `loadType`:
+Each exercise has a `loadType`. Active exercises are in `src/data/programme.js`; `workout.js` holds the retired ones.
 
 | loadType | Behaviour | Weight input |
 |----------|-----------|--------------|
@@ -112,12 +125,20 @@ Defined in `src/data/workout.js`. Each exercise has a `loadType`:
 
 | Field | Purpose |
 |-------|---------|
-| `track` | Which set-logger columns to show. Defaults to `['weight','reps']`. Options: `'weight' \| 'reps' \| 'distance' \| 'time'` |
-| `defaults` | Starting values per tracked field, e.g. `{ distance: 500 }` |
+| `track` | Which set-logger columns to show. Defaults to `['weight','reps']`. Options: `'weight' \| 'reps' \| 'distance' \| 'time' \| 'hr' \| 'modality'` |
+| `defaults` | Starting values per tracked field, e.g. `{ distance: 500 }`, `{ modality: 'Bike' }` |
 | `effort` | Pacing guidance shown under the load label |
+| `cue` | The effort instruction (from `data/cues.js`), shown prominently on the card |
 | `id` | Stable key, so a station can appear more than once in a session |
+| `repRange` | `[min, max]` — drives double progression |
+| `increment` | Smallest load step in kg: 2.5 lower body, 1.25 upper |
+| `progression` | `'percent' \| 'double' \| 'time' \| 'none'` |
+| `logRIR` | Show the reps-in-reserve tap row on each completed set |
+| `timeRange` / `timeStep` | For hold progressions, e.g. Copenhagen `[20, 30]` by 5 |
 
-**TRACKED_LIFTS** (in `workout.js`) are the exercises that get 1RM estimates updated after each session via the Epley formula.
+**TRACKED_LIFTS** (in `workout.js`) are the exercises that get 1RM estimates updated after each session via the Epley formula. **This list only ever grows** — removing a lift would take its stored 1RM and its chart out of the app. **RETIRED_LIFTS** names the subset no longer prescribed.
+
+`'modality'` renders as a `<select>` rather than an input; `FIELDS` in `SessionScreen.jsx` carries `inputType: 'select'` and its options.
 
 ## Key Utilities
 
@@ -125,51 +146,93 @@ Defined in `src/data/workout.js`. Each exercise has a `loadType`:
 - **Reopening a session logged earlier today resumes it.** `findTodaysLog()` finds that entry, it is converted back to the in-progress shape, and finishing again calls `replaceLog()` on the same index rather than appending a second entry for one workout. The block counter does not advance on an update. The rating uses `patchLog()`, which reads the entry as it stands — writing back a copy captured at mount would undo edits made before finishing.
 - **Drafts autosave on every set.** `saveDraft()` writes the in-progress session to `bjj_draft_<user>`; `getDraft()` only restores it for the same session on the same day. The draft is seeded into parent state *and* handed down to each `ExerciseCard` as `restoredSets` — without the latter the cards mount empty and their own mount effect wipes the restore.
 - **`storage.getLastSession(username, sessionName)`** — finds the most recent log entry for a given session name, excluding today. Used to show previous weights for `note`-type exercises.
-- **`oneRM.workingWeight(rm, pct)`** — returns the working weight for a given 1RM and percentage (rounded to nearest 2.5 kg).
+- **`oneRM.workingWeight(rm, pct)`** — working weight for a 1RM and percentage, rounded to 2.5 kg. `progression.roundTo(kg, increment)` is the per-exercise version.
 - **`oneRM.bestEstimated1RM(sets)`** — returns the highest Epley-estimated 1RM across all sets (only sets with ≤ 10 reps).
-- **`progression.blockPercent(percentRange, week, isDeload)`** — % of 1RM for a given block week: ramps from `percentRange[0]` by +2.5 points every 2 weeks, capped at `percentRange[1]`; always 60 on deload. `progression.blockWeight(rm, range, week, isDeload)` converts that to kg.
+- **`progression.blockPercent(percentRange, week)`** — % of 1RM for a block week: ramps from `percentRange[0]` by +2.5 points every 2 weeks, capped at `percentRange[1]`. **No longer takes `isDeload`** — a deload halves the sets instead.
+- **`progression.blockWeight(rm, range, week, { increment, offset })`** — converts that to kg, applying the exercise's rounding increment and its stored RIR offset. The old positional `isDeload` fourth argument is still accepted and ignored, so no call site could silently change meaning.
 - **`progression.trainingWeek(username)`** — the block week used for the ramp and all "Block week N" displays: 1 + distinct *past* calendar weeks (Mon–Sun) with a non-deload session since `block.startDate`. Counts weeks actually trained, so missed weeks don't advance the ramp; the stored `block.week` session counter is legacy.
-- **`deload.checkDeload(username)`** — returns `{ triggered, reasons[] }`. Three independent triggers: high fatigue, genuine 1RM decline, 7-week hard cap.
-- **`warmup.warmupSets(workingWeight)`** — barbell ramp-up sets (bar ×10, then 40/60/80% with falling reps, deduped and clamped). Shown on `percent` exercise cards. Each session in `workout.js` also has a `warmup: [{ name, detail }]` array rendered as a checklist at the top of the session.
+- **`deload.checkDeload(username)`** — returns `{ triggered, reasons[], suggestion }`. See Deload Logic below.
+- **`migrate.migrate(username)`** — runs additive schema steps once per load, from `App.jsx`. Steps are idempotent and swallow their own failures: a malformed key must never stop the app opening, because a user with broken data still needs to be able to export.
+- **`warmup.warmupSets(workingWeight)`** — barbell ramp-up sets (bar ×10, then 40/60/80% with falling reps, deduped and clamped). Shown on `percent` exercise cards. Each session also has a `warmup: [{ name, detail }]` array rendered as a checklist at the top.
 
-## Hyrox Plan Structure
+## The Programme
 
-- **Phases** — Base (weeks 1–6), Build (7–12), Peak (13–15), Taper (16–17). Defined in `hyrox.js`.
-- **`getWeekTemplate(week)`** — returns the 7 days for a plan week. It's a function rather than a static lookup because details vary *within* a phase: fortnightly interval Wednesdays in Base, the every-third-week long simulation in Build, and race week in Taper.
-- **`currentPlanWeek(config)`** — derives the week from the calendar unless `weekOverride` is set in Settings. The calendar anchor is **race day**: `planStartFor()` puts week 1 sixteen weeks before race week, so the schedule and the countdown cannot disagree. Race day is the only date stored.
-- **`planPosition(config, { today, runInWeek })`** — where the athlete actually is, which is not always inside the plan. A 17-week plan for a race five months out doesn't start today, and `currentPlanWeek` clamps to 1 in that window, so the week number *stood still* while training carried on — three weeks of work all reading "Week 1 of 17", then a jump once the calendar caught up. The weeks before plan week 1 are now a **run-in**: numbered by `runInWeek` (the block week, so it advances only as weeks are actually trained), cycling the six Base templates, counting `weeksToStart` down to the handover. `templateWeek` is the schedule to run; `week` stays on the 1–17 scale so everything keyed to it is unaffected. A `weekOverride` beats the run-in, and no race date means no run-in (its length would be unknowable).
-- **The Home carousel is built from calendar weeks, not plan weeks**, so a slot can be a run-in week now and plan week 1 next week, and the dates are real dates in both cases. This also fixed the today-dot never appearing under a manual `weekOverride`.
-- **Sessions are looked up by id**, via `getSessionById()`. The legacy BJJ sessions stay in the registry so old logs resolve.
-- **Upcoming weeks are browsable.** Every day chip in the 4-week carousel is selectable, not just the current week's, and the card below shows that day's session with a collapsible exercise list (`SessionPlan` in `Home.jsx`). A future week renders as a dark preview card with the scheduled date and **no Start button** — starting next week's session would log it against today. `percent` lifts show the block range (`75–78% 1RM`) rather than a weight, because the working percentage depends on how many block weeks you actually train before you get there. The selection is held as an *offset* from the current plan week, so it stays put when the calendar rolls over, and the carousel stops at week 17 instead of repeating it to fill four slots.
-- **Pacing language** — the plan targets a comfortable, sustainable race. Session copy uses controlled-effort framing, never max-effort. `src/data/hyrox.test.js` enforces this.
+Defined in `src/data/programme.js`. One fixed week, every week:
 
-## Hyrox Metrics
+| Day | Session |
+|-----|---------|
+| Mon | **Strength A** (45–50 min) — box jump, trap bar deadlift, bench, chest-supported row, split squat, neck |
+| Tue / Thu / Sat | **BJJ** — not logged, no session attached |
+| Wed | **Zone 2** (30–45 min) — bike by default, row or incline walk as alternatives |
+| Fri | **Strength B** (35–40 min) — back squat, weighted pull-ups, overhead press, hamstring curl, Copenhagen plank |
+| Sun | **Recovery tab** — unchanged |
 
-Run and station exercises carry `metric: 'run'` / `metric: 'station'` (plus `stationKey`). Logs only store exercise *names*, so `hyrox.js` exports `RUN_EXERCISE_NAMES` and `STATION_NAME_TO_KEY`, derived from those tags, and `utils/hyroxStats.js` uses them to classify logged exercises without string heuristics.
+- **`getWeek({ swapStrengthDays })`** returns the seven days. The swap moves the squat day to Monday, after Sunday's recovery, because Strength B otherwise squats the day before Saturday BJJ.
+- **There is no carousel.** Every week is identical, so Home shows one week strip; a multi-week view would have been four copies of the same thing. (The Hyrox plan needed one because its weeks differed.)
+- **Exercise names are the stored identifiers.** Logs and 1RMs key off `name`, so lifts that already existed reuse their exact spelling — `Barbell bench press`, `Chest-supported DB row`, `Weighted pull-ups`, `Box jump` — even where the plan was written more loosely. A test in `data/programme.test.js` fails if any of them drifts.
+- **Strength B is deliberately lighter than Strength A** (fewer total sets), and a test enforces it, because its whole justification is leaving something for Saturday.
 
-- **`weeklyRunVolume(logs)`** — km per Mon–Sun week. Counts `metric: 'run'` only, so SkiErg/row metres never inflate running volume.
-- **`runSessions(logs)`** — distance and average pace per session. Pace averages only over sets with a time, so an untimed leg can't skew it.
-- **`stationSummary(logs)`** — per-station session count, latest volume, and best rate. Normalised as sec/100 m for distance stations (lower is better) and reps/min for rep stations (higher is better), so sessions of different volumes compare.
-- Phases carry `runTargetKm: [low, high]`, drawn as a band on the volume chart. **These are derived from what the weekly templates actually prescribe, not from the plan document's headline figures** (12–15 km Base, 15–25 km Build), which its own sessions never reach. A test in `data/hyrox.test.js` fails if the prescribed distance for any week falls outside its phase band, so the two can't drift apart.
-- Time-based runs carry a pre-filled `defaults.distance` estimated at conversational (~5:30/km) or threshold (~5:00/km) pace, so logging them is one tap.
-- **Log the variable, not the constant.** Where the prescription fixes the clock (a 10-minute erg piece), track distance — recording `10:00` against a prescription of `10 min` carries no information. Where it fixes the distance (a 300 m run leg, a 50 m sled), track time. Second-based holds are the exception: for a dead hang the time *is* the variable. Tests in `data/hyrox.test.js` enforce both directions.
-- Station stats key off **exercise name**, so a non-station exercise must never reuse a station's name — Base Friday's heavy grip carry is `Heavy farmers carry`, not `Farmers carry`, or it would be averaged into the race-spec station rate. A test guards this.
-- **Three running exposures a week**, placed in slots that already existed: Wednesday's circuit/sim, a Friday finisher in Base (an easy run rather than an erg), Thursday's run alongside BJJ in Build, and Sunday's Zone 2 run. The Mon/Wed/Fri + BJJ Tue/Thu/Sat + Sunday recovery rhythm is unchanged.
-- **Sunday is always easy and recovery-first.** Quality running lives on Wednesday; a threshold session on the recovery day (the day after Saturday BJJ) was the hardest running of the week landing on the softest day. `base-run-threshold` stays defined but unscheduled so old logs resolve. Base and Build run 7 training days with no full rest day, so Sunday's copy makes skipping the run for sauna-only an explicit judgement call rather than a failure.
-- **Run-leg distance progresses toward race distance**: 300 m in Base, 800 m in Build, 1 km in the week-9/12 extended sims and throughout Peak. The race is 8 × 1 km, and a 1 km leg punishes a fast start in a way a 500 m leg does not.
-- Build weeks 7–8 use a shorter Sunday Zone 2 (`build-zone2-short`) so the Base→Build step is a ramp (13 → 15 → 17 km) rather than a spike.
+### Load prescription
 
-The Progress tab splits into **Hyrox** (volume, pace, stations) and **Strength** (the unchanged 1RM charts). Session history entries are buttons that open `SessionDetail`.
+Percentages are set so three sets at the top of the rep range still leave 1–3 reps in reserve:
+
+| Reps | % of 1RM | Ramp (block weeks) |
+|------|----------|--------------------|
+| 4–5 | 75–80% | 75 → 77.5 → 80 |
+| 6–8 | 68–73% | 68 → 70.5 → 73 |
+| 8–10 | 63–68% | 63 → 65.5 → 68 |
+
+The earlier targets (80–85% for 4–5) were roughly a 5RM, which contradicted the programme's own RIR rule — they would have meant training to failure every set. A test computes the Epley inverse for each exercise's top rep count and fails if a prescribed percentage reaches it.
+
+**Three things could move the bar, so they have an explicit order:**
+
+```
+suggested = round( 1RM × blockPercent(range, week) + rirOffset[lift] )
+```
+
+The 1RM keeps its own rule (Epley, higher estimates only). The percentage ramp is the planned progression. `rirOffset` is the error-correction term, stored per lift in `bjj_programme_<user>` and **never written back into the 1RM** — Epley estimates drift, especially off higher-rep sets, and the stored 1RM should not inherit that drift.
+
+Rounding is per-exercise via `increment`: 2.5 kg lower body, 1.25 kg upper (the overhead press moves in 1.25s).
+
+### Progression
+
+- **`rirAdjustment(sets, increment)`** — every working set at RIR 3+ → `+increment`; any set at RIR 0 → `−increment`; otherwise hold. **If any set lacks an RIR it returns 0**, which is what guarantees sets logged before RIR existed move nothing. Only applied to `percent` lifts: a double-progression lift answers the same signal through its reps, so storing kg against it would be a correction nothing reads.
+- **`doubleProgression(lastSets, repRange, increment)`** — for lifts with no 1RM (row, split squat, hamstring curl, neck, weighted pull-ups): fill the rep range on every set, then take the smallest step and drop to the bottom of the range. A flat +2.5 kg is over 10% on a dumbbell.
+- **`timeProgression(lastSets, timeRange, step)`** — Copenhagen plank: +5 sec a side to 30, then `harderVariation` prompts a longer lever rather than more time.
+- **Explosive work carries no progression at all.** Box jumps are `progression: 'none'` and not in `TRACKED_LIFTS`: rate of force development is trained by intent, not creeping load.
+
+### RIR logging
+
+Per-set, tapped **after** the set is ticked, so the logging row stays uncluttered while you're lifting. `.set-row` is `display: contents`, so `.rir-row` needs `grid-column: 1 / -1` to span the parent grid.
+
+A card auto-collapses when complete — **except** while a completed set still has no RIR, or ticking the last set would hide the control before it could be answered.
 
 ## Deload Logic
 
-Three independent triggers (`src/utils/deload.js`):
+**Fatigue first, the calendar second.** `checkDeload()` returns `{ triggered, reasons[], suggestion }` — `triggered` and `reasons` keep exactly the meaning they always had, so existing readers are unaffected; `suggestion` is new.
+
+Triggers (any one fires):
 
 1. **Fatigue** — fatigueRating ≥ 4 in 2 of the last 3 non-deload sessions
-2. **Stall** — any tracked lift shows a **strictly declining** estimated 1RM across 3 consecutive sessions (`orms[2] < orms[1] < orms[0]`). Flat = compliant training, not stagnation.
-3. **Hard cap** — 7 weeks (49 days) since last deload, or block.week ≥ 7
+2. **Stall** — a tracked lift's estimated 1RM **strictly declining** across 3 consecutive sessions. Flat = compliant training, not stagnation.
+3. **No reps in reserve** — a main lift at RIR 0 in 2 consecutive sessions. The same signal as a stall, caught sooner: a declining 1RM takes three sessions to show, by which point you have already ground through two. **Sessions with no RIR are skipped entirely**, neither passing nor failing, so history logged before RIR existed can never fire it.
 
-The fatigue trigger reads *all* logged sessions, so running and station work feed it automatically — no change was needed for the Hyrox sessions. The stall trigger stays lift-only by design: it's built on 1RM estimates, which are meaningless for a run or a wall-ball set. The banner is suppressed during the Taper phase (a planned deload already); `deload.js` itself is unchanged.
+The calendar is **not** a trigger. The old 7-week (49-day) hard cap is gone: at roughly six hard sets per muscle per week there is little evidence for deloading on a schedule, and doing so throws away good weeks. Instead, after **8 weeks** with nothing else fired, `suggestion` carries a note. It is silent while anything has triggered — you would be deloading anyway.
+
+**A deload is the same weight for half the sets** (`deloadSets()` — halved, rounded up, never below 1). It is no longer 60% × (sets−1): the load is what maintains strength, the volume is what costs you. `blockPercent()` no longer takes an `isDeload` argument at all; `LEGACY_DELOAD_PERCENT` is exported only because logs written before the change carry loads derived from it.
+
+Home's deload banner starts the session **as a deload by default**, with a secondary "start it as normal" link — before this there was no route to `isDeload: true` anywhere in the app, so the prescription was unreachable.
+
+**`checkVolumeBump()`** — after 8 clear weeks with no deload triggered *and* an average RIR ≥ 2 on the main lifts, offers a 4th set on trap bar deadlift and back squat. Always an offer, stored as `extraSets` only once accepted. Returns `suggest: false` when no RIR has ever been recorded, rather than guessing.
+
+## Retired: Hyrox and the original BJJ plan
+
+Neither is scheduled any more; both are kept so history resolves and nothing is lost.
+
+- `hyrox.js`, `hyroxPhase.js` and `hyroxStats.js` are untouched and still exported.
+- `getSessionById()` still resolves every Hyrox and legacy BJJ session id.
+- The Progress tab renders the Hyrox charts **only when the log actually contains run or station work**, so they disappear for a fresh profile and stay for one that has history. Likewise `RETIRED_LIFTS` (Romanian deadlift, hip thrust, power clean) are charted only if they were trained.
+- `bjj_hyrox_<user>` is never read by the active UI and never written.
 
 ## Testing
 
@@ -179,7 +242,13 @@ npm run build   # production build
 npm run lint    # ESLint
 ```
 
-Tests live alongside source files as `*.test.js`: `deload.test.js`, `oneRM.test.js`, `storage.test.js`, `time.test.js`, `hyroxPhase.test.js`, and `data/hyrox.test.js` (plan integrity — template shape, station coverage, exercise shape, pacing language).
+Tests live alongside source files as `*.test.js`. 284 tests across 13 files.
+
+- `data/programme.test.js` — programme integrity: the week's shape, BJJ days never scheduled, Sunday left to Recovery, percentages that leave reps in reserve, **exercise names matching the stored identifiers**, retired lifts still tracked but not prescribed, Strength B lighter than Strength A.
+- `utils/migrate.test.js` — runs against **real-shaped data for two profiles** (one active, one orphaned with no `bjj_users` entry). Asserts 1RMs untouched, logs byte-identical, idempotency, and that malformed values neither crash nor get rewritten.
+- `utils/progression.test.js` — the RIR rule (including *holds when any set lacks an RIR*), double progression, time progression, per-exercise rounding.
+- `utils/deload.test.js` — each trigger, the calendar as suggestion-only, RIR history that predates the feature, and the volume bump.
+- Also `backup.test.js`, `oneRM.test.js`, `storage.test.js`, `time.test.js`, `hyroxPhase.test.js`, `data/hyrox.test.js` (retired plan, still green).
 
 ## CSS Conventions
 

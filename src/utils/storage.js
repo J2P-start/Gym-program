@@ -8,6 +8,21 @@ const keyLog = (u) => `bjj_log_${u}`;
 const keyBlock = (u) => `bjj_block_${u}`;
 const keyHyrox = (u) => `bjj_hyrox_${u}`;
 const keyDraft = (u) => `bjj_draft_${u}`;
+const keyProgramme = (u) => `bjj_programme_${u}`;
+const keySchema = (u) => `bjj_schema_${u}`;
+
+/**
+ * Programme state for the current routine. A new key — nothing existing is
+ * renamed or repurposed — holding only things that had no home before:
+ * preferences, and the per-lift RIR correction.
+ */
+export const DEFAULT_PROGRAMME = {
+  swapStrengthDays: false,   // move the squat day to Monday
+  zone2Modality: 'Bike',
+  rirOffsets: {},            // exercise name → kg added to the prescribed load
+  extraSets: {},             // exercise name → accepted extra working sets
+  dismissedVolumeBump: null, // ISO date the suggestion was last declined
+};
 
 function get(key, fallback) {
   try {
@@ -210,19 +225,60 @@ export function getHyrox(username) {
 }
 export function setHyrox(username, data) { set(keyHyrox(username), { ...getHyrox(username), ...data }); }
 
+/* ------------------------------------------------------------------ */
+/* Programme state and schema version                                   */
+/* ------------------------------------------------------------------ */
+
+export function getProgramme(username) {
+  const stored = get(keyProgramme(username), {});
+  const safe = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+  return {
+    ...DEFAULT_PROGRAMME,
+    ...safe,
+    // Nested objects need their own defaults — a stored `null` or a string
+    // here would otherwise crash every reader.
+    rirOffsets: safe.rirOffsets && typeof safe.rirOffsets === 'object' ? safe.rirOffsets : {},
+    extraSets: safe.extraSets && typeof safe.extraSets === 'object' ? safe.extraSets : {},
+  };
+}
+
+export function setProgramme(username, data) {
+  return set(keyProgramme(username), { ...getProgramme(username), ...data });
+}
+
+/** Add kg to the stored RIR correction for one lift. */
+export function bumpRirOffset(username, lift, deltaKg) {
+  const prog = getProgramme(username);
+  const next = { ...prog.rirOffsets, [lift]: (prog.rirOffsets[lift] ?? 0) + deltaKg };
+  return setProgramme(username, { rirOffsets: next });
+}
+
+export function getSchemaVersion(username) {
+  const v = get(keySchema(username), 0);
+  return typeof v === 'number' && isFinite(v) ? v : 0;
+}
+export function setSchemaVersion(username, version) { return set(keySchema(username), version); }
+
+
 export function renameUser(oldName, newName) {
   const rms = get1RMs(oldName);
   const logs = getLogs(oldName);
   const block = getBlock(oldName);
   const hyrox = getHyrox(oldName);
+  const programme = getProgramme(oldName);
+  const schema = getSchemaVersion(oldName);
   setAll1RMs(newName, rms);
   set(keyLog(newName), logs);
   setBlock(newName, block);
   set(keyHyrox(newName), hyrox);
+  set(keyProgramme(newName), programme);
+  set(keySchema(newName), schema);
   localStorage.removeItem(key1RM(oldName));
   localStorage.removeItem(keyLog(oldName));
   localStorage.removeItem(keyBlock(oldName));
   localStorage.removeItem(keyHyrox(oldName));
+  localStorage.removeItem(keyProgramme(oldName));
+  localStorage.removeItem(keySchema(oldName));
   clearDraft(oldName);
   const users = getUsers().map((u) => (u === oldName ? newName : u));
   setUsers(users);

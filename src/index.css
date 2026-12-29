@@ -1031,3 +1031,142 @@ select.name-input { appearance: none; }
   border-radius: var(--radius-sm);
 }
 .backup-confirm > strong { display: block; margin-bottom: 6px; }
+
+/* ---- Reps in reserve ---- */
+/* Appears under a set once it's ticked, so the logging row stays uncluttered
+   while you're actually lifting. */
+.rir-row {
+  /* .set-row is display:contents, so the grid belongs to .sets-list and this
+     row is a grid item too — it has to span every column however many fields
+     the exercise tracks, or it would sit in a single cell. */
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 8px 24px;
+  animation: rir-in 140ms ease-out;
+}
+@keyframes rir-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; } }
+.rir-label {
+  font-size: 11px;
+  color: var(--text2);
+  margin-right: 2px;
+  letter-spacing: 0.02em;
+}
+.rir-chip {
+  min-width: 30px;
+  padding: 5px 0;
+  border: 1px solid var(--bg3);
+  border-radius: var(--pill);
+  background: var(--bg3);
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+.rir-chip.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.rir-chip.rir-zero.active {
+  background: var(--warn);
+  border-color: var(--warn);
+}
+
+.rir-offset-note,
+.progress-note {
+  display: block;
+  font-size: 12px;
+  color: var(--text2);
+  margin: 2px 0 6px;
+}
+.progress-note { color: var(--accent); }
+
+.effort-cue {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  margin: 2px 0 8px;
+}
+
+/* ---- Suggestions (never forced) ---- */
+.suggest-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  background: var(--bg2);
+  border: 1px solid var(--bg3);
+  border-left: 3px solid var(--lavender);
+  border-radius: var(--radius-sm);
+  padding: 14px 16px;
+  margin-bottom: 16px;
+}
+.suggest-banner strong { display: block; margin-bottom: 4px; font-size: 14px; }
+.suggest-banner p { font-size: 13px; color: var(--text2); line-height: 1.5; margin: 0; }
+.suggest-actions { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.suggest-actions .btn-secondary { padding: 7px 12px; font-size: 13px; white-space: nowrap; }
+
+.deload-how {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text2);
+}
+
+/* ---- Run-down ---- */
+.run-down { margin-top: 16px; }
+.run-down-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--text2);
+  line-height: 1.6;
+}
+.run-down-list li { margin-bottom: 6px; }
+
+/* ---- Settings additions ---- */
+.settings-toggle {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-bottom: 14px;
+  cursor: pointer;
+}
+.settings-toggle input { margin-top: 3px; flex-shrink: 0; width: 18px; height: 18px; accent-color: var(--accent); }
+.settings-toggle > span { display: flex; flex-direction: column; gap: 3px; }
+.settings-toggle strong { font-size: 14px; }
+.settings-toggle .settings-hint { margin: 0; }
+
+.settings-subhead {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 16px 0 4px;
+  color: var(--text);
+}
+.settings-section h4.settings-subhead:first-of-type { margin-top: 4px; }
+
+select.set-input {
+  appearance: none;
+  text-align: center;
+  text-align-last: center;
+}
+
+.start-normal {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px;
+  background: none;
+  border: none;
+  color: var(--on-accent);
+  opacity: 0.65;
+  font-family: inherit;
+  font-size: 13px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.start-normal:hover { opacity: 1; }

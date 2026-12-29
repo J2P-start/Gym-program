@@ -5,10 +5,10 @@ import {
   Title, Tooltip, Legend, Filler,
 } from 'chart.js';
 import { Line, Bar } from 'react-chartjs-2';
-import { getLogs, getHyrox } from '../utils/storage';
-import { TRACKED_LIFTS } from '../data/workout';
+import { getLogs } from '../utils/storage';
+import { TRACKED_LIFTS, RETIRED_LIFTS } from '../data/workout';
 import { weeklyRunVolume, runSessions, stationSummary, formatPace, formatRate, formatVolume } from '../utils/hyroxStats';
-import { currentPlanWeek, phaseForWeek } from '../utils/hyroxPhase';
+import { RUN_EXERCISE_NAMES, STATION_NAME_TO_KEY } from '../data/hyrox';
 import { weekStart } from '../utils/progression';
 import { localDateStr } from '../utils/dates';
 import { formatTime } from '../utils/time';
@@ -238,10 +238,23 @@ export default function Progress({ user }) {
   );
   const [openIndex, setOpenIndex] = useState(null);
 
-  const targetKm = useMemo(() => {
-    const hyrox = getHyrox(user);
-    return phaseForWeek(currentPlanWeek(hyrox)).runTargetKm ?? null;
-  }, [user]);
+  // The Hyrox charts are history now, not a current plan. They stay visible
+  // only while there is Hyrox work in the log to show — the data is never
+  // deleted, it simply stops taking up space once there is none.
+  const hasHyroxHistory = useMemo(
+    () => logs.some((l) => l.exercises?.some(
+      (e) => RUN_EXERCISE_NAMES.includes(e.name) || STATION_NAME_TO_KEY[e.name],
+    )),
+    [logs],
+  );
+
+  // Lifts no longer prescribed are charted only if they were actually trained,
+  // so a dropped lift keeps its history without cluttering the tab forever.
+  const liftsToChart = useMemo(() => {
+    const trained = new Set();
+    for (const log of logs) for (const e of log.exercises ?? []) trained.add(e.name);
+    return TRACKED_LIFTS.filter((l) => !RETIRED_LIFTS.includes(l) || trained.has(l));
+  }, [logs]);
 
   if (openIndex !== null && logs[openIndex]) {
     return <SessionDetail log={logs[openIndex]} onBack={() => setOpenIndex(null)} />;
@@ -249,19 +262,26 @@ export default function Progress({ user }) {
 
   return (
     <div className="progress-screen">
-      <h2>Hyrox</h2>
-      <div className="charts-grid">
-        <RunVolumeChart logs={logs} targetKm={targetKm} />
-        <PaceChart logs={logs} />
-        <StationTable logs={logs} />
-      </div>
-
       <h2>Strength</h2>
       <div className="charts-grid">
-        {TRACKED_LIFTS.map((lift, i) => (
+        {liftsToChart.map((lift, i) => (
           <LiftChart key={lift} lift={lift} logs={logs} color={COLORS[i % COLORS.length]} />
         ))}
       </div>
+
+      {hasHyroxHistory && (
+        <>
+          <h2>Hyrox history</h2>
+          <p className="no-data">
+            Kept from the Hyrox plan. Nothing here is still being prescribed.
+          </p>
+          <div className="charts-grid">
+            <RunVolumeChart logs={logs} targetKm={null} />
+            <PaceChart logs={logs} />
+            <StationTable logs={logs} />
+          </div>
+        </>
+      )}
 
       <h2>Session history</h2>
       <div className="history-list">
